@@ -76,6 +76,8 @@ Every important concept gets a short explainer in `docs/`. This is how I study.
 | File | What it is |
 | --- | --- |
 | `AGENTS.md` | These instructions |
+| `README.md` | Project overview: what it does, setup, run, deploy |
+| `.env.example` | Template for `.env` (variable names only, no values) |
 | `exame.md` | AI-500 study guide (skills measured); input for the workflow |
 | `docs/design.html` | Design of the study material workflow, decisions and open questions |
 | `docs/` | Study explainers, one concept per page (`index.html` links them all) |

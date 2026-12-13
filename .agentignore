@@ -16,3 +16,7 @@ docs/
 AGENTS.md
 # The workflow calls objectives-agent over the network, so it doesn't need its code.
 agents/
+# Repo-only files
+README.md
+.env.example
+.gitignore

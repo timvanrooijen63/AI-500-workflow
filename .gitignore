@@ -1,4 +1,9 @@
+# Secrets and local Azure state
 .env
+.azure/
+
+# Python / tooling
 .venv/
 __pycache__/
-.azure/
+*.pyc
+.ruff_cache/
