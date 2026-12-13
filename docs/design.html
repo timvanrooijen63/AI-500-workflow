@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Design: AI-500 study material workflow</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+<nav><a href="index.html">← Workflows</a></nav>
+<h1>Design: study material workflow</h1>
+<p class="lead">Draft for discussion. You give a subject, and the workflow produces a study page and a 5-question quiz, both as HTML.</p>
+
+<svg viewBox="0 0 720 360" role="img" aria-label="Workflow: subject → load objectives → summarizer agent with Learn MCP → fan-out to study page agent and quiz agent → quiz renderer → fan-in to publisher that saves both HTML files.">
+  <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="arrow"/></marker></defs>
+  <text x="10" y="40" class="muted">"handoff vs</text><text x="10" y="54" class="muted">sequential"</text>
+  <line x1="80" y1="50" x2="108" y2="50" class="line" marker-end="url(#a)"/>
+  <rect x="110" y="25" width="140" height="50" rx="8" class="box"/><text x="122" y="47" class="title">1 · Objectives</text><text x="122" y="64" class="muted">code + agent · exame.md</text>
+  <line x1="250" y1="50" x2="288" y2="50" class="line" marker-end="url(#a)"/>
+  <rect x="290" y="15" width="200" height="70" rx="8" class="hub"/><text x="302" y="38" class="title">2 · Summarizer</text><text x="302" y="56" class="muted">agent · Claude Haiku</text><text x="302" y="72" class="muted">+ Learn MCP · → Summary</text>
+  <rect x="540" y="20" width="160" height="60" rx="8" class="box"/><text x="552" y="45" class="title">Learn MCP</text><text x="552" y="63" class="muted">docs_search / fetch</text>
+  <path d="M490 50 L538 50" class="dash" marker-end="url(#a)"/>
+  <path d="M340 85 L190 140" class="line" marker-end="url(#a)"/>
+  <path d="M440 85 L520 140" class="line" marker-end="url(#a)"/>
+  <text x="300" y="125" class="muted">fan-out (parallel)</text>
+  <rect x="80" y="142" width="220" height="60" rx="8" class="hub"/><text x="92" y="166" class="title">3a · Study page</text><text x="92" y="184" class="muted">agent · HTML + SVG + gotchas</text>
+  <rect x="420" y="142" width="220" height="60" rx="8" class="hub"/><text x="432" y="166" class="title">3b · Quiz writer</text><text x="432" y="184" class="muted">agent · → 5 × QuizQuestion</text>
+  <line x1="530" y1="202" x2="530" y2="228" class="line" marker-end="url(#a)"/>
+  <rect x="420" y="230" width="220" height="45" rx="8" class="box"/><text x="432" y="257" class="title">4b · Quiz renderer</text><text x="560" y="257" class="muted">code</text>
+  <path d="M190 202 L310 296" class="line" marker-end="url(#a)"/>
+  <path d="M530 275 L410 296" class="line" marker-end="url(#a)"/>
+  <text x="90" y="272" class="muted">fan-in (waits for both)</text>
+  <rect x="250" y="298" width="220" height="50" rx="8" class="warnbox"/><text x="262" y="320" class="title">5 · Publisher</text><text x="262" y="338" class="muted">code · saves 2 HTML files</text>
+  <text x="490" y="330" class="muted">→ workflow output: links/paths</text>
+</svg>
+<p class="muted">Blue = agent (LLM). White = plain code. Orange = touches storage.</p>
+
+<h2>The steps</h2>
+<div class="table-wrap"><table>
+  <tr><th>#</th><th>Executor</th><th>Type</th><th>In → out</th><th>Why this way</th></tr>
+  <tr><td>1</td><td>Objectives</td><td>code + agent</td><td>subject → <code>StudyObjectives</code> (matching exam skills)</td><td>Code reads the file (free, deterministic). Haiku picks skills by number, because matching is about meaning: keywords found 0 for "fan-out". Code validates the numbers.</td></tr>
+  <tr><td>2</td><td>Summarizer</td><td>agent + MCP</td><td>→ <code>Summary</code> (structured)</td><td>Searching docs is open-ended. Structured output gives both branches the same predictable input.</td></tr>
+  <tr><td>3a</td><td>Study page</td><td>agent</td><td><code>Summary</code> → HTML</td><td>Explanations and SVG illustrations are creative work, so here the LLM writes the HTML.</td></tr>
+  <tr><td>3b</td><td>Quiz writer</td><td>agent</td><td><code>Summary</code> → 5 × <code>QuizQuestion</code></td><td>Content from the LLM, format from code (step 4b).</td></tr>
+  <tr><td>4b</td><td>Quiz renderer</td><td>code</td><td>questions → clickable HTML</td><td>A fixed template always works, and costs no tokens.</td></tr>
+  <tr><td>5</td><td>Publisher</td><td>code</td><td>[page, quiz] → saved files</td><td>Fan-in: one place that saves. The storage target can be swapped without touching the agents.</td></tr>
+</table></div>
+
+<h2>Patterns we practice</h2>
+<ul>
+  <li><strong>Sequential</strong> (1 → 2), <strong>parallel fan-out</strong> (2 → 3a, 3b), <strong>fan-in</strong> (→ 5). See pages <a href="02-executors-and-edges.html">2</a>, <a href="03-fan-out-fan-in.html">3</a>, <a href="04-orchestration-patterns.html">4</a>.</li>
+  <li>Mixing agent steps with plain code steps (<a href="01-workflow-vs-agent.html">1</a>), structured output (<a href="05-agents-in-workflows.html">5</a>), MCP tools (<a href="06-mcp-learn-server.html">6</a>), hosting (<a href="07-workflow-as-hosted-agent.html">7</a>).</li>
+  <li>This is <em>not</em> a handoff: the routing is fixed in code, and no agent decides where the work goes.</li>
+</ul>
+
+<h2>Decisions</h2>
+<div class="card"><strong>Decided</strong>
+<ul>
+  <li>Web lookup: <strong>Microsoft Learn MCP server</strong>.</li>
+  <li>Model: Claude Haiku via the Anthropic API for all three agents (same as the earlier project).</li>
+  <li>Quiz: structured output + code template (you left the choice to me).</li>
+  <li>Files are saved <strong>by the workflow</strong> (step 5).</li>
+</ul></div>
+
+<div class="note"><strong>Open: where does step 5 save?</strong>
+<ul>
+  <li><strong>Locally</strong> (while developing): <code>output/</code> folder. Simple, so we start here.</li>
+  <li><strong>In Foundry</strong>, two options:
+    <ul>
+      <li><em>Session disk</em> (<code>$HOME</code>): persistent per session, no new resource, but how you download from it isn't verified yet.</li>
+      <li><em>Blob Storage</em>: production answer, but it needs a new storage account + an RBAC role for the agent identity. That's an Azure change, so your call.</li>
+    </ul>
+  </li>
+  <li>Proposal: give the Publisher one small "save" function, local for now, and swap it later.</li>
+</ul></div>
+
+<div class="note"><strong>Other open questions</strong>
+<ul>
+  <li>MCP: our code as the client (<code>MCPStreamableHTTPTool</code>, visible in traces) or Anthropic as the client (hosted MCP, less code)? Proposal: our code, for visibility.</li>
+  <li>What does the caller get back? Proposal: a short text with the two file names/links.</li>
+  <li>Later, not now: a <em>checker</em> agent that verifies quiz answers against the sources (maker-checker), and <em>human approval</em> of the summary before the branches run (<code>ctx.request_info()</code>).</li>
+</ul></div>
+
+<h2>Build order (one step at a time)</h2>
+<ol>
+  <li>Project setup (uv, dependencies).</li>
+  <li>The skeleton with <strong>dummy</strong> code executors: the same shape, no LLM. See fan-out/fan-in work.</li>
+  <li>Step 1: real objectives loader.</li>
+  <li>Step 2: summarizer agent (first without MCP, then with Learn MCP), structured output.</li>
+  <li>Step 3b + 4b: quiz writer + renderer.</li>
+  <li>Step 3a: study page agent.</li>
+  <li>Step 5: publisher (local).</li>
+  <li>Host it with <code>ResponsesHostServer(workflow=...)</code> locally, then you deploy.</li>
+</ol>
+</main>
+</body>
+</html>

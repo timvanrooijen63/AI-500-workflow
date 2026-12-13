@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orchestration patterns</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+<nav><a href="index.html">← Workflows</a></nav>
+<h1>4 · Orchestration patterns</h1>
+<p class="lead">Five ready-made shapes for multi-agent work. The real question is: who decides what happens next, your code or an LLM?</p>
+
+<svg viewBox="0 0 720 250" role="img" aria-label="A scale from fixed routing (sequential, concurrent) to dynamic routing (handoff, group chat, magentic).">
+  <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="arrow"/></marker></defs>
+  <line x1="30" y1="40" x2="690" y2="40" class="line" marker-end="url(#a)"/>
+  <text x="30" y="28" class="muted">code decides (predictable)</text>
+  <text x="530" y="28" class="muted">LLM decides (flexible)</text>
+  <rect x="20" y="60" width="125" height="150" rx="8" class="box"/>
+  <text x="32" y="84" class="title">Sequential</text>
+  <circle cx="45" cy="120" r="9" class="hub"/><circle cx="82" cy="120" r="9" class="hub"/><circle cx="119" cy="120" r="9" class="hub"/>
+  <path d="M54 120 L71 120" class="line" marker-end="url(#a)"/><path d="M91 120 L108 120" class="line" marker-end="url(#a)"/>
+  <text x="32" y="170" class="muted">A → B → C</text>
+  <rect x="160" y="60" width="125" height="150" rx="8" class="box"/>
+  <text x="172" y="84" class="title">Concurrent</text>
+  <circle cx="185" cy="135" r="9" class="hub"/><circle cx="235" cy="105" r="9" class="hub"/><circle cx="235" cy="135" r="9" class="hub"/><circle cx="235" cy="165" r="9" class="hub"/>
+  <path d="M194 133 L224 107" class="line"/><path d="M194 135 L224 135" class="line"/><path d="M194 137 L224 163" class="line"/>
+  <text x="172" y="195" class="muted">all at once → merge</text>
+  <rect x="300" y="60" width="125" height="150" rx="8" class="box"/>
+  <text x="312" y="84" class="title">Handoff</text>
+  <circle cx="335" cy="120" r="9" class="hub"/><circle cx="390" cy="105" r="9" class="hub"/><circle cx="390" cy="150" r="9" class="hub"/>
+  <path d="M344 117 L379 107" class="dash" marker-end="url(#a)"/><path d="M390 114 L390 139" class="dash" marker-end="url(#a)"/>
+  <text x="312" y="185" class="muted">agent passes</text><text x="312" y="199" class="muted">control on</text>
+  <rect x="440" y="60" width="125" height="150" rx="8" class="box"/>
+  <text x="452" y="84" class="title">Group chat</text>
+  <circle cx="502" cy="130" r="11" class="warnbox"/><circle cx="465" cy="110" r="8" class="hub"/><circle cx="540" cy="110" r="8" class="hub"/><circle cx="502" cy="165" r="8" class="hub"/>
+  <path d="M492 125 L472 114" class="dash"/><path d="M512 125 L532 114" class="dash"/><path d="M502 141 L502 157" class="dash"/>
+  <text x="452" y="195" class="muted">manager picks speaker</text>
+  <rect x="580" y="60" width="125" height="150" rx="8" class="box"/>
+  <text x="592" y="84" class="title">Magentic</text>
+  <circle cx="642" cy="125" r="11" class="warnbox"/><text x="592" y="160" class="muted">LLM manager:</text><text x="592" y="174" class="muted">plans, tracks,</text><text x="592" y="188" class="muted">replans</text>
+  <text x="20" y="238" class="muted">Orange = an LLM acting as manager/orchestrator. Dashed = routing decided at runtime.</text>
+</svg>
+
+<h2>The five patterns (Agent Framework <code>agent_framework_orchestrations</code>)</h2>
+<div class="table-wrap"><table>
+  <tr><th>Builder</th><th>Who routes</th><th>In one line</th></tr>
+  <tr><td><code>SequentialBuilder</code></td><td>Code</td><td>Participants in a fixed order, passing the conversation down the chain.</td></tr>
+  <tr><td><code>ConcurrentBuilder</code></td><td>Code</td><td>dispatcher → fan-out → participants → fan-in → aggregator.</td></tr>
+  <tr><td><code>HandoffBuilder</code></td><td>The agents</td><td>Agents route control among themselves (decentralized, mesh by default).</td></tr>
+  <tr><td><code>GroupChatBuilder</code></td><td>An orchestrator</td><td>Picks the next speaker each turn (centralized, star topology).</td></tr>
+  <tr><td><code>MagenticBuilder</code></td><td>An LLM manager</td><td>Plans the task, selects agents, tracks progress, replans.</td></tr>
+</table></div>
+<p class="muted">Descriptions paraphrased from the builder docstrings in <code>agent_framework_orchestrations 1.4.2</code>. They are pre-built graphs on top of the same <code>WorkflowBuilder</code>.</p>
+
+<h2>Mapping to the exam's names</h2>
+<p>The study guide lists: hub-and-spoke, sequential, parallel, peer-to-peer, orchestrator-subagent. Roughly: <em>parallel</em> ≈ concurrent, <em>peer-to-peer</em> ≈ handoff, <em>hub-and-spoke / orchestrator-subagent</em> ≈ group chat or magentic (a central coordinator). <span class="muted">(This mapping is my own interpretation, not an official Microsoft table.)</span></p>
+
+<h2>Our project</h2>
+<p>Sequential (summarize first) + concurrent (two branches). Routing is fixed, so we build it by hand with <code>WorkflowBuilder</code>. That way you see the edges yourself instead of having a builder hide them.</p>
+
+<div class="exam">
+  <p><strong>Exam gotchas</strong></p>
+  <ul>
+    <li><strong>Handoff ≠ "passing results on"</strong>. Handoff means an <em>agent decides</em> at runtime to transfer control. Fixed A → B is just a sequential edge.</li>
+    <li>The more an LLM routes, the more flexible the system, but also costlier, slower, and harder to test. Pick the least dynamic pattern that solves the problem.</li>
+    <li>Group chat and magentic need termination conditions and round limits, or they can loop and burn tokens.</li>
+  </ul>
+</div>
+</main>
+</body>
+</html>

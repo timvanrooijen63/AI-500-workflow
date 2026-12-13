@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Study material workflow</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+<nav><a href="index.html">← Workflows</a></nav>
+<h1>8 · The study material workflow (dummy steps)</h1>
+<p class="lead">Our real workflow shape, built from dummy executors that only pass strings along. You can see the flow before any LLM is involved.</p>
+
+<svg viewBox="0 0 720 270" role="img" aria-label="Objectives to Summarizer, fan-out to Study page and Quiz writer, Quiz writer to Quiz renderer, fan-in of Study page and Quiz renderer into Publisher. Supersteps 1 to 5 shown as columns.">
+  <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="arrow"/></marker></defs>
+  <text x="20" y="20" class="muted">superstep 1</text><text x="160" y="20" class="muted">2</text>
+  <text x="300" y="20" class="muted">3</text><text x="440" y="20" class="muted">4</text><text x="580" y="20" class="muted">5</text>
+  <rect x="10" y="100" width="110" height="44" rx="8" class="box"/><text x="22" y="127" class="title">objectives</text>
+  <rect x="150" y="100" width="110" height="44" rx="8" class="box"/><text x="160" y="127" class="title">summarizer</text>
+  <rect x="290" y="40" width="110" height="44" rx="8" class="box"/><text x="300" y="67" class="title">study_page</text>
+  <rect x="290" y="160" width="110" height="44" rx="8" class="box"/><text x="300" y="187" class="title">quiz_writer</text>
+  <rect x="430" y="160" width="120" height="44" rx="8" class="box"/><text x="438" y="187" class="title">quiz_renderer</text>
+  <rect x="580" y="100" width="120" height="44" rx="8" class="hub"/><text x="595" y="127" class="title">publisher</text>
+  <path d="M120 122 L148 122" class="line" marker-end="url(#a)"/>
+  <path d="M260 115 L288 68" class="line" marker-end="url(#a)"/>
+  <path d="M260 130 L288 176" class="line" marker-end="url(#a)"/>
+  <path d="M400 182 L428 182" class="line" marker-end="url(#a)"/>
+  <path d="M400 62 L578 112" class="line" marker-end="url(#a)"/>
+  <path d="M550 178 L578 134" class="line" marker-end="url(#a)"/>
+  <text x="430" y="105" class="muted">waits (buffered)</text>
+  <text x="10" y="245" class="muted">study_page is done in superstep 3, but publisher only runs in 5,</text>
+  <text x="10" y="262" class="muted">when the longer branch (quiz_writer → quiz_renderer) has arrived too.</text>
+</svg>
+
+<h2>The idea</h2>
+<ul>
+  <li><strong>Same shape, no brains.</strong> Every executor builds a string. Later we swap the bodies for real code and agents, and the edges stay the same.</li>
+  <li><strong>Branches may have different lengths.</strong> Branch A is one step, branch B is two. Fan-in holds A's result in a buffer until B arrives.</li>
+  <li><strong>Parallel for real.</strong> Both branches "work" for 1 second. The output shows them start at 0.0 s and finish at 1.0 s, so the run takes ~1 s, not ~2 s.</li>
+</ul>
+<p>Analogy: a relay race with two teams. The finish judge (publisher) writes down the result only when the last runner of <em>both</em> teams is in.</p>
+
+<h2>Code (<code>study_material_workflow.py</code>: only the wiring)</h2>
+<pre><code>workflow = (
+    WorkflowBuilder(start_executor=objectives, name="study-material")
+    .add_edge(objectives, summarizer)
+    .add_fan_out_edges(summarizer, [study_page, quiz_writer])
+    .add_edge(quiz_writer, quiz_renderer)
+    .add_fan_in_edges([study_page, quiz_renderer], publisher)
+    .build()
+)
+result = await workflow.run("Fan-out and fan-in")
+print(result.get_outputs())</code></pre>
+<p>Run it with <code>uv run study_material_workflow.py</code>. Output:</p>
+<pre><code>[ 0.0s] study_page     start
+[ 0.0s] quiz_writer    start
+[ 1.0s] study_page     done
+[ 1.0s] quiz_writer    done
+[ 1.0s] quiz_renderer  rendering
+[ 1.0s] publisher      got 2 results</code></pre>
+<p class="muted">Verified by running it against agent-framework-core 1.27.0. List order: in <code>_edge_runner.py</code> (<code>FanInEdgeRunner</code>), messages are collected per edge in the order of the sources list. The superstep numbers in the picture come from the Pregel model (page 2); the script doesn't print them.</p>
+
+<h2>Step 1 made real: Objectives</h2>
+<p>The first executor now reads <code>exame.md</code> and finds the exam skills that match the subject. It sends a <strong>typed message</strong> instead of a string:</p>
+<pre><code>@dataclass
+class StudyObjectives:
+    subject: str
+    skills: list[str]
+
+class Objectives(Executor):
+    @handler
+    async def run(self, subject: str, ctx: WorkflowContext[StudyObjectives]) -&gt; None:
+        ...
+        await ctx.send_message(StudyObjectives(subject=subject, skills=matches))</code></pre>
+<p>Because the message type changed, the next handler had to change too: <code>Summarizer.run(self, objectives: StudyObjectives, ...)</code>. The edge between them only works when these two types agree.</p>
+<h3>First try: keywords (failed)</h3>
+<p>Plain keyword matching found <strong>0 skills</strong> for "Fan-out and fan-in", because the exam calls it "parallel". Choosing relevant skills is a question of <em>meaning</em>, so it needs an LLM.</p>
+
+<h3>Now: code → agent → code</h3>
+<p><strong>Agent ≠ executor.</strong> The <em>agent</em> is the LLM part (model, instructions, answer format) and lives in <code>objectives_agent.py</code>. The <em>executor</em> is the workflow building block (handler, message types, <code>send_message</code>) and lives with the rest of the workflow in <code>study_material_workflow.py</code>. The executor gets the agent passed in: <code>Objectives(objectives_agent.create_agent(), id="objectives")</code>.</p>
+<pre><code>class SkillSelection(BaseModel):      # structured output schema
+    skill_numbers: list[int]
+    reason: str
+
+class Objectives(Executor):
+    def __init__(self, agent: Agent, id: str):
+        super().__init__(id=id)
+        self.agent = agent                # the executor OWNS an agent
+
+    @handler
+    async def run(self, subject: str, ctx: WorkflowContext[StudyObjectives]) -&gt; None:
+        prompt = ...                      # 1. code: subject + numbered skills
+        response = await self.agent.run(prompt, options={"response_format": SkillSelection})
+        valid = [n for n in response.value.skill_numbers if 0 &lt;= n &lt; len(EXAM_SKILLS)]
+        ...                               # 3. code: text comes from OUR list</code></pre>
+<ul>
+  <li><strong>Menu by number:</strong> Claude answers with skill numbers only. Code checks them and looks up the exact text, so Claude can't reword or invent an exam skill.</li>
+  <li><strong>Agent inside an executor, not on the edge.</strong> Edges only carry messages. You can also put an agent straight in the workflow (the builder wraps it in an <code>AgentExecutor</code>), but then there's no room for code before and after the call.</li>
+  <li><strong>Only the inside changed.</strong> The edges, <code>StudyObjectives</code> and the Summarizer stayed the same.</li>
+</ul>
+<div class="table-wrap"><table>
+  <tr><th>Subject</th><th>Keywords</th><th>Claude Haiku</th></tr>
+  <tr><td>Fan-out and fan-in</td><td>0</td><td>3: parallel patterns, concurrent execution, parallelism + rate limits</td></tr>
+  <tr><td>human-in-the-loop</td><td>2</td><td>5: adds autonomy levels, HAX, human review</td></tr>
+  <tr><td>baking sourdough bread</td><td>0</td><td>0, with reason "no connection"</td></tr>
+</table></div>
+<p class="muted">Verified by running it (Haiku, Dec 2026). The step now takes ~1.5–3 s instead of ~0 s. LLM answers can differ between runs. <code>response_format</code> → <code>output_config.format</code>: <code>agent_framework_anthropic/_chat_client.py</code>.</p>
+
+<h2>Factory: a fresh workflow per run</h2>
+<p>One workflow object reuses the <em>same</em> executor objects for every run, so anything on <code>self</code> leaks into the next run (tested: run 2 saw run 1's data). It also can't run twice at once: <code>"Workflow is already running; concurrent runs are not allowed on the same instance."</code></p>
+<pre><code>def build_workflow(request: object = None) -&gt; Workflow:
+    objectives = Objectives(objectives_agent.create_agent(), id="objectives")  # new agent too
+    ...                                                                         # all executors new
+    return WorkflowBuilder(start_executor=objectives, name="study-material")...build()
+
+workflow = build_workflow()   # in main(): one per run</code></pre>
+<ul>
+  <li><strong>On <code>self</code>:</strong> what's the same for every run (the agent, settings). <strong>In the message:</strong> this run's data.</li>
+  <li>The Foundry host <em>requires</em> a factory that takes one <code>request</code> argument, and rejects graphs that share executors, agents or clients.</li>
+  <li>Keep ids and the workflow name stable between builds: checkpoints are stored per id.</li>
+</ul>
+<p class="muted">Verified: <code>validate_workflow_source(build_workflow)</code> passes (the host's own check, <code>agent_framework_foundry_hosting/_workflow_source.py</code>), and two builds give different executor and agent objects. Concurrent-run guard: <code>_workflow.py</code>, core 1.27.0.</p>
+
+<div class="exam">
+  <p><strong>Exam gotchas</strong></p>
+  <ul>
+    <li>The fan-in list follows the order of <code>sources</code> in <code>add_fan_in_edges</code>, not finishing order. Don't rely on "first done = first in list" being different.</li>
+    <li>Fan-in waits for <em>every</em> source. If one branch never sends a message, the target never runs, and there's no error.</li>
+    <li><code>workflow.run()</code> returns a <code>WorkflowRunResult</code>. <code>get_outputs()</code> gives what executors passed to <code>yield_output</code>. Use <code>run(..., stream=True)</code> to see events as they happen.</li>
+    <li>LLM picks, code validates: ask for IDs from a closed list, never free text you then trust. This is "tool result validation and quality checks".</li>
+    <li>Hosted workflows need a <em>factory</em>, not one shared instance: state on <code>self</code> would leak between users.</li>
+    <li>Building the shape with code-only executors first is cheap and catches wiring and type errors at <code>build()</code>, before you spend tokens.</li>
+  </ul>
+</div>
+</main>
+</body>
+</html>

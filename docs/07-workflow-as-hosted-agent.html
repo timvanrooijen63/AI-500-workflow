@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A workflow as hosted agent</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+<nav><a href="index.html">← Workflows</a></nav>
+<h1>7 · A workflow as a hosted agent (and where files go)</h1>
+<p class="lead">Foundry can host the workflow itself. You give the server a factory that builds a fresh workflow plus a function that turns the request into the workflow's input.</p>
+
+<svg viewBox="0 0 720 260" role="img" aria-label="Caller sends POST /responses to the container. parse_response turns the request into a WorkflowTurn; a factory builds a fresh workflow. Files can go to the session's persistent $HOME or to Blob Storage.">
+  <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="arrow"/></marker></defs>
+  <rect x="10" y="60" width="110" height="50" rx="8" class="box"/><text x="24" y="90" class="title">Caller</text>
+  <line x1="120" y1="85" x2="168" y2="85" class="line" marker-end="url(#a)"/>
+  <text x="10" y="128" class="muted">POST /responses →</text>
+  <rect x="170" y="20" width="370" height="140" rx="10" class="hub"/>
+  <text x="184" y="42" class="title">Container :8088 · ResponsesHostServer</text>
+  <rect x="185" y="55" width="160" height="40" rx="6" class="box"/><text x="195" y="80">parse_response()</text>
+  <rect x="365" y="55" width="160" height="40" rx="6" class="box"/><text x="375" y="80">workflow factory</text>
+  <rect x="185" y="108" width="340" height="40" rx="6" class="box"/><text x="195" y="133">fresh Workflow run → outputs → response</text>
+  <path d="M265 95 L265 106" class="line" marker-end="url(#a)"/><path d="M445 95 L445 106" class="line" marker-end="url(#a)"/>
+  <rect x="580" y="25" width="130" height="55" rx="8" class="box"/><text x="592" y="48" class="title">Session disk</text><text x="592" y="66" class="muted">$HOME, /files</text>
+  <rect x="580" y="100" width="130" height="55" rx="8" class="warnbox"/><text x="592" y="123" class="title">Blob Storage</text><text x="592" y="141" class="muted">your account</text>
+  <path d="M540 70 L578 55" class="dash" marker-end="url(#a)"/><path d="M540 120 L578 125" class="dash" marker-end="url(#a)"/>
+  <text x="10" y="195" class="muted">Session disk: persistent per session, survives idle/scale-to-zero, deleted after 30 days of inactivity. Isolated per session.</text>
+  <text x="10" y="213" class="muted">Blob Storage: shared and durable, but needs a storage account + the agent identity's "Storage Blob Data Contributor" role.</text>
+  <text x="10" y="231" class="muted">No setting exists to mount Blob/Files/NFS into a hosted agent; call storage from code.</text>
+</svg>
+
+<h2>The idea</h2>
+<ul>
+  <li><code>ResponsesHostServer(workflow=..., parse_response=...)</code> hosts a native workflow, with no need to turn it into an agent first.</li>
+  <li><strong>Factory, not a single instance</strong>: build a fresh workflow per request. A workflow keeps state while it runs, and one instance must never serve two users. Keep the workflow name and executor IDs stable so checkpoints can be restored.</li>
+  <li><code>parse_response</code> maps the incoming Responses request to a <code>WorkflowTurn(input=...)</code>. For us, that input is the subject string.</li>
+  <li><code>agent=workflow.as_agent()</code> still works but is <strong>deprecated</strong> for hosting.</li>
+</ul>
+
+<h2>Where do the generated HTML files go?</h2>
+<div class="table-wrap"><table>
+  <tr><th>Option</th><th>Pro</th><th>Con</th></tr>
+  <tr><td>Session disk (<code>$HOME</code>)</td><td>No extra Azure resource, persistent per session</td><td>Locked inside that session, so you'd need a way to download. <em>How to download from the session: not verified yet.</em></td></tr>
+  <tr><td>Azure Blob Storage</td><td>Production answer: durable, shareable, viewable</td><td>New resource + RBAC role for the agent identity</td></tr>
+  <tr><td>Return in the response</td><td>Simplest, the client saves the files</td><td>Not "saved by the workflow"</td></tr>
+</table></div>
+
+<h2>Code shape</h2>
+<pre><code>server = ResponsesHostServer(
+    workflow=build_workflow,          # factory: returns a fresh built Workflow
+    parse_response=to_turn,           # request → WorkflowTurn(input=subject)
+)
+server.run()</code></pre>
+<p class="muted">Verified: learn.microsoft.com/agent-framework/hosting/foundry-hosted-agent (updated 2026-11-01) and the <code>ResponsesHostServer</code> docstring in <code>agent_framework_foundry_hosting</code>. Storage facts: learn.microsoft.com/azure/foundry/agents/concepts/hosted-agents (updated 2026-12-10). The hosting package is prerelease; the hosted agents service is GA.</p>
+
+<h2>Lesson from our first hosted run</h2>
+<p>Locally the script ran fine, but hosted it failed at superstep 2 with <code>WorkflowCheckpointException</code>:</p>
+<pre><code>Checkpoint deserialization blocked for type 'study_material_workflow:StudyObjectives'</code></pre>
+<p>The host saves a <strong>checkpoint after every superstep</strong>. Messages are stored with <code>pickle</code>, and loading a pickle can run code, so only <strong>allowlisted</strong> types are rebuilt. Framework types are allowed; your own message types are not until you register them:</p>
+<pre><code>register_checkpoint_type(StudyObjectives)   # right below the dataclass</code></pre>
+<p>Our hosting code (<code>hosted_workflow.py</code>):</p>
+<pre><code>async def to_turn(request: HostedResponseRequest) -&gt; WorkflowTurn[str]:
+    subject = (await request.get_input_text() or "").strip()
+    return WorkflowTurn(input=subject)
+
+ResponsesHostServer(workflow=build_workflow, parse_response=to_turn).run()</code></pre>
+<p class="muted">Verified locally (Dec 2026): reproduced with <code>FileCheckpointStorage</code>, fixed with <code>register_checkpoint_type</code> (<code>_checkpoint_encoding.py</code>, core 1.27.0); two parallel requests both completed.</p>
+
+<div class="exam">
+  <p><strong>Exam gotchas</strong></p>
+  <ul>
+    <li>Session state (per user/conversation, <code>$HOME</code>) ≠ shared state (a storage account that everyone reads). That's the "multi-tier state persistence" skill.</li>
+    <li>Writing to your own storage = <strong>agent identity + RBAC</strong> (Storage Blob Data Contributor), never a connection string in code.</li>
+    <li>After December 1, 2026, the Foundry portal workflow designer isn't supported. Code-first workflows hosted as agents are the way forward.</li>
+    <li>Custom message types must be registered for checkpoints (<code>register_checkpoint_type</code>), or a hosted run fails after the first superstep. A local run without checkpoints hides this bug.</li>
+    <li>Stateful objects shared across requests are a classic multi-tenant bug, which is why the host takes a factory.</li>
+  </ul>
+</div>
+</main>
+</body>
+</html>

@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fan-out and fan-in</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+<nav><a href="index.html">← Workflows</a></nav>
+<h1>3 · Fan-out and fan-in</h1>
+<p class="lead">Fan-out sends one message to several executors at once. Fan-in waits for all of them, then combines their results.</p>
+
+<svg viewBox="0 0 720 260" role="img" aria-label="Summarizer fans out to Study page and Quiz in parallel; both fan in to a Collector that receives a list of both results.">
+  <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="arrow"/></marker></defs>
+  <rect x="20" y="80" width="140" height="50" rx="8" class="box"/><text x="38" y="110" class="title">Summarizer</text>
+  <rect x="270" y="30" width="150" height="50" rx="8" class="box"/><text x="288" y="60" class="title">Study page</text>
+  <rect x="270" y="130" width="150" height="50" rx="8" class="box"/><text x="288" y="160" class="title">Quiz</text>
+  <rect x="540" y="80" width="150" height="50" rx="8" class="hub"/><text x="558" y="110" class="title">Collector</text>
+  <path d="M160 100 L268 58" class="line" marker-end="url(#a)"/>
+  <path d="M160 112 L268 152" class="line" marker-end="url(#a)"/>
+  <path d="M420 58 L538 100" class="line" marker-end="url(#a)"/>
+  <path d="M420 152 L538 112" class="line" marker-end="url(#a)"/>
+  <text x="150" y="205" class="muted">↑ fan-out</text>
+  <text x="150" y="220" class="muted">(same message to both)</text>
+  <text x="440" y="205" class="muted">↑ fan-in</text>
+  <text x="440" y="220" class="muted">(waits for both → list)</text>
+  <text x="20" y="250" class="muted">Both branches run in the same superstep, so the total time ≈ the slowest branch, not the sum of both.</text>
+</svg>
+
+<h2>The idea</h2>
+<ul>
+  <li><strong>Fan-out</strong>: one source, many targets. Every target gets the <em>same</em> message and they run concurrently.</li>
+  <li><strong>Fan-in</strong>: many sources, one target. The target runs <em>once</em>, after all sources are done, and receives a <code>list</code> of their messages.</li>
+  <li>Together they form the classic <strong>parallel</strong> (scatter-gather) pattern.</li>
+</ul>
+<p>Analogy: a teacher hands the same summary to two students (fan-out), and collects both papers before grading (fan-in).</p>
+
+<h2>Code (shape for our project)</h2>
+<pre><code>builder = WorkflowBuilder(start_executor=summarizer)
+builder.add_fan_out_edges(summarizer, [study_page, quiz])
+builder.add_fan_in_edges([study_page, quiz], collector)
+
+class Collector(Executor):
+    @handler
+    async def collect(self, results: list[...], ctx: WorkflowContext[Never, ...]) -&gt; None:
+        ...   # one call, with both results</code></pre>
+<p class="muted">Method names and the "target receives a list, runs once all sources completed" behavior: verified in the <code>add_fan_out_edges</code> / <code>add_fan_in_edges</code> docstrings, core 1.26.0. The executor names are our design, not code yet.</p>
+
+<h2>Related edge types</h2>
+<div class="table-wrap"><table>
+  <tr><th>Method</th><th>What it does</th></tr>
+  <tr><td><code>add_edge</code></td><td>A → B, always (can have a condition).</td></tr>
+  <tr><td><code>add_fan_out_edges</code></td><td>A → all of [B, C], in parallel.</td></tr>
+  <tr><td><code>add_fan_in_edges</code></td><td>[B, C] → D, D gets a list when all are done.</td></tr>
+  <tr><td><code>add_switch_case_edge_group</code></td><td>A → exactly one target, chosen by a condition (if/elif/else).</td></tr>
+  <tr><td><code>add_multi_selection_edge_group</code></td><td>A → a subset of targets, chosen at runtime.</td></tr>
+  <tr><td><code>add_chain</code></td><td>Shortcut for A → B → C.</td></tr>
+</table></div>
+
+<div class="exam">
+  <p><strong>Exam gotchas</strong></p>
+  <ul>
+    <li>"Optimize task duration, including parallelism and rate limits": parallel branches cut wall-clock time, but they hit the model's rate limit at the same moment.</li>
+    <li>Fan-out only works when the branches are <em>independent</em>. If the quiz needs the study page, that's sequential.</li>
+    <li>Fan-in is a barrier: one slow or failing branch blocks the whole join. Think about timeouts and error handling.</li>
+    <li>Switch-case = pick <em>one</em> route. Fan-out = take <em>all</em> routes. Don't mix them up.</li>
+  </ul>
+</div>
+</main>
+</body>
+</html>

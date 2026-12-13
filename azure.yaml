@@ -1,0 +1,61 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Azure/azure-dev/main/schemas/v1.0/azure.yaml.json
+# Deploys two independent hosted agents to the existing Foundry project:
+#   objectives-agent (agents/objectives/) and study-material-workflow (this folder).
+# The workflow calls objectives-agent over the network (FoundryAgent, Responses protocol).
+# Based on ../hosted-agent/azure.yaml.
+
+infra:
+    provider: microsoft.foundry
+name: study-material-workflow
+services:
+    ai-project:
+        endpoint: ${FOUNDRY_PROJECT_ENDPOINT}   # existing project, nothing new is created
+        host: azure.ai.project
+    # Independent agent: its own folder, its own identity, the only one with the Claude key.
+    objectives-agent:
+        codeConfiguration:
+            dependencyResolution: remote_build  # Foundry installs agents/objectives/requirements.txt
+            entryPoint: objectives_agent.py
+            runtime: python_3_13
+        container:
+            resources:
+                cpu: "0.5"
+                memory: 1.0Gi
+        description: Picks the AI-500 exam skills for a study subject (JSON SkillSelection). Claude Haiku via the Anthropic API.
+        environmentVariables:
+            - name: CLAUDE_API_KEY
+              value: ${CLAUDE_API_KEY}
+        host: azure.ai.agent
+        kind: hosted
+        language: python
+        name: objectives-agent
+        project: agents/objectives               # only this folder is uploaded
+        protocols:
+            - protocol: responses
+              version: 2.0.0
+        uses:
+            - ai-project
+    study-material-workflow:
+        codeConfiguration:
+            dependencyResolution: remote_build  # Foundry installs requirements.txt
+            entryPoint: hosted_workflow.py
+            runtime: python_3_13
+        container:
+            resources:
+                cpu: "0.5"
+                memory: 1.0Gi
+        description: AI-500 study material workflow (Agent Framework workflow); calls objectives-agent.
+        environmentVariables:
+            # Where to find objectives-agent. No Claude key: this agent never calls Claude itself.
+            - name: FOUNDRY_PROJECT_ENDPOINT
+              value: ${FOUNDRY_PROJECT_ENDPOINT}
+        host: azure.ai.agent
+        kind: hosted
+        language: python
+        name: study-material-workflow
+        project: .
+        protocols:
+            - protocol: responses
+              version: 2.0.0
+        uses:
+            - ai-project

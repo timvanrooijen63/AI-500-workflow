@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent-to-agent calls</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+<nav><a href="index.html">← Workflows</a></nav>
+<h1>9 · Agent-to-agent calls: workflow → hosted agent</h1>
+<p class="lead">Our workflow no longer runs the Objectives agent itself. It calls the separately deployed hosted agent <code>objectives-agent</code> over HTTPS, using the Responses protocol. It's like phoning a colleague instead of photocopying their notes.</p>
+
+<svg viewBox="0 0 720 230" role="img" aria-label="The workflow's Objectives executor calls a FoundryAgent stand-in, which sends a Responses API request with an Entra token to the objectives-agent endpoint. Only objectives-agent calls the Anthropic API.">
+  <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="arrow"/></marker></defs>
+  <rect x="10" y="20" width="250" height="130" rx="10" class="hub"/>
+  <text x="24" y="42" class="title">study-material-workflow</text>
+  <rect x="25" y="55" width="220" height="36" rx="6" class="box"/><text x="35" y="78">Objectives executor</text>
+  <rect x="25" y="102" width="220" height="36" rx="6" class="box"/><text x="35" y="125">FoundryAgent (stand-in)</text>
+  <path d="M135 91 L135 100" class="line" marker-end="url(#a)"/>
+  <line x1="245" y1="120" x2="418" y2="120" class="line" marker-end="url(#a)"/>
+  <text x="262" y="108" class="muted">POST …/agents/objectives-agent/</text>
+  <text x="262" y="140" class="muted">endpoint/protocols/openai/responses</text>
+  <text x="262" y="158" class="muted">+ Entra token (no API key)</text>
+  <rect x="420" y="20" width="160" height="130" rx="10" class="hub"/>
+  <text x="432" y="42" class="title">objectives-agent</text>
+  <text x="432" y="80" class="muted">ResponsesHostServer</text>
+  <text x="432" y="98" class="muted">owns: instructions,</text>
+  <text x="432" y="116" class="muted">SkillSelection JSON,</text>
+  <text x="432" y="134" class="muted">CLAUDE_API_KEY</text>
+  <line x1="580" y1="85" x2="618" y2="85" class="line" marker-end="url(#a)"/>
+  <rect x="620" y="60" width="90" height="50" rx="8" class="warnbox"/><text x="630" y="90" class="title">Anthropic</text>
+  <text x="10" y="190" class="muted">The contract between the two is only the JSON shape {skill_numbers, reason}. They share no code.</text>
+  <text x="10" y="208" class="muted">Identity: az login locally, the workflow's managed identity in Foundry.</text>
+</svg>
+
+<h2>The idea</h2>
+<ul>
+  <li><strong>Where it's configured:</strong> in code (<code>build_workflow()</code>): the project endpoint plus the agent's <em>name</em>. <code>azure.yaml</code> only deploys both agents and passes <code>FOUNDRY_PROJECT_ENDPOINT</code> to the workflow.</li>
+  <li><strong>Protocol:</strong> the OpenAI Responses API. Both services declare <code>protocol: responses</code> in <code>azure.yaml</code>.</li>
+  <li><strong>FoundryAgent</strong> looks like a local agent (<code>await agent.run(prompt)</code>) but sends the request over the network. The remote agent owns its tools, instructions and answer format.</li>
+  <li><strong>Only the remote agent has the Claude key.</strong> The workflow has no LLM code and no secret.</li>
+</ul>
+
+<h2>Code (study_material_workflow.py)</h2>
+<pre><code>remote = FoundryAgent(
+    project_endpoint=setting("FOUNDRY_PROJECT_ENDPOINT"),
+    agent_name="objectives-agent",      # hosted agents: name only, no version
+    credential=CREDENTIAL,              # DefaultAzureCredential (aio)
+    allow_preview=True,                 # needed to reach a HOSTED agent's endpoint
+)
+response = await remote.run(prompt)
+selection = SkillSelection.model_validate_json(response.text)   # check the contract</code></pre>
+
+<h2>Lesson: the 400 we hit</h2>
+<p>Without <code>allow_preview=True</code>, the call goes to the project's general Responses endpoint with an <code>agent_reference</code>. Foundry refuses that for hosted agents:</p>
+<pre><code>400 - Hosted agents can only be called through the agent endpoint:
+…/api/projects/&lt;project&gt;/agents/&lt;agentName&gt;/endpoint/protocols/openai/responses</code></pre>
+<p class="muted">Verified Dec 2026 against our deployed agent, and in the source of <code>agent_framework_foundry</code> 2.0.0 (<code>_agent.py</code>: <code>allow_preview</code> → <code>get_openai_client(agent_name=…)</code>, otherwise <code>agent_reference</code>).</p>
+
+<div class="exam">
+  <p><strong>Exam gotchas</strong></p>
+  <ul>
+    <li>In-process agent = fast and simple, but deployed, scaled and secured together. Remote agent = its own identity, secrets, scaling and versioning, at the cost of latency, network failures and RBAC.</li>
+    <li>Agent-to-agent auth uses <strong>Entra ID + managed identity + RBAC</strong>, not API keys. In Foundry, the workflow's identity needs a role that allows calling the agent (step 6.4: <em>exact role not verified yet</em>).</li>
+    <li>A JSON schema between agents is an API contract: validate it on the receiving side, and change both sides together.</li>
+    <li>Other ways to connect agents: <strong>A2A</strong> (agent card + JSON-RPC, across vendors), an agent exposed as a <strong>tool / MCP server</strong>, or handoff inside one process.</li>
+  </ul>
+</div>
+</main>
+</body>
+</html>

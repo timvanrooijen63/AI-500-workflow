@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Executors, edges and supersteps</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+<nav><a href="index.html">← Workflows</a></nav>
+<h1>2 · Executors, edges and supersteps</h1>
+<p class="lead">Executors do work, edges carry messages, and the engine runs everything in rounds.</p>
+
+<svg viewBox="0 0 720 230" role="img" aria-label="Executor A sends a message over an edge to executor B, which yields the workflow output. Below: superstep 1 runs A, superstep 2 runs B.">
+  <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="arrow"/></marker></defs>
+  <text x="20" y="62" class="muted">input "hello"</text>
+  <line x1="100" y1="75" x2="148" y2="75" class="line" marker-end="url(#a)"/>
+  <rect x="150" y="45" width="170" height="60" rx="8" class="box"/>
+  <text x="164" y="70" class="title">Executor "upper"</text>
+  <text x="164" y="90" class="muted">ctx.send_message(...)</text>
+  <line x1="320" y1="75" x2="408" y2="75" class="line" marker-end="url(#a)"/>
+  <text x="335" y="66" class="muted">edge</text>
+  <text x="330" y="96" class="muted">"HELLO"</text>
+  <rect x="410" y="45" width="170" height="60" rx="8" class="box"/>
+  <text x="424" y="70" class="title">Executor "reverse"</text>
+  <text x="424" y="90" class="muted">ctx.yield_output(...)</text>
+  <line x1="580" y1="75" x2="628" y2="75" class="line" marker-end="url(#a)"/>
+  <text x="634" y="80" class="title">"OLLEH"</text>
+  <rect x="150" y="140" width="170" height="34" rx="6" class="hub"/><text x="164" y="162">superstep 1</text>
+  <rect x="410" y="140" width="170" height="34" rx="6" class="hub"/><text x="424" y="162">superstep 2</text>
+  <text x="20" y="205" class="muted">Messages sent in superstep N are delivered at the start of superstep N+1. Everything ready in one superstep runs concurrently.</text>
+</svg>
+
+<h2>The idea</h2>
+<ul>
+  <li><strong>Executor</strong>: a class with one or more <code>@handler</code> methods. The handler's input <em>type</em> decides which messages it accepts.</li>
+  <li><strong>WorkflowContext</strong> (<code>ctx</code>): the executor's way to talk to the outside.
+    <code>ctx.send_message(x)</code> sends <code>x</code> along outgoing edges.
+    <code>ctx.yield_output(x)</code> emits a final result of the workflow.</li>
+  <li><strong>Edge</strong>: a connection from one executor to another. Types must match: what A sends, B must accept.</li>
+  <li><strong>Superstep</strong>: the engine runs in rounds (the Pregel model). In each round, all executors that received a message run, in parallel. Their messages are delivered in the next round.</li>
+</ul>
+
+<h2>Code (from the package docstring)</h2>
+<pre><code>class UpperCaseExecutor(Executor):
+    @handler
+    async def process(self, text: str, ctx: WorkflowContext[str]) -&gt; None:
+        await ctx.send_message(text.upper())          # goes over the edge
+
+class ReverseExecutor(Executor):
+    @handler
+    async def process(self, text: str, ctx: WorkflowContext[Never, str]) -&gt; None:
+        await ctx.yield_output(text[::-1])            # workflow output</code></pre>
+<p><code>WorkflowContext[T_send, T_output]</code>: the first type is what you send over edges, the second what you yield as output. <code>Never</code> means "I don't send anything".</p>
+<p class="muted">Verified in <code>agent_framework/_workflows/_workflow_builder.py</code> and <code>_runner.py</code> ("run a workflow in Pregel supersteps"), core 1.26.0.</p>
+
+<div class="exam">
+  <p><strong>Exam gotchas</strong></p>
+  <ul>
+    <li>Type mismatches between edges are caught when the workflow is <em>built</em>, not at runtime. That's a reason to use typed messages.</li>
+    <li><code>send_message</code> ≠ <code>yield_output</code>: the first passes work along, the second is what the caller gets back.</li>
+    <li><code>max_iterations</code> (default 100) caps the number of supersteps, which protects you against endless loops. "Loop controls" is an exam topic.</li>
+    <li>The engine checkpoints at superstep boundaries, which makes long workflows resumable.</li>
+  </ul>
+</div>
+</main>
+</body>
+</html>

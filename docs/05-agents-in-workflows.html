@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agents as workflow steps</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+<nav><a href="index.html">← Workflows</a></nav>
+<h1>5 · Agents as workflow steps (and structured output)</h1>
+<p class="lead">Pass an agent to the builder and it becomes an executor. Give it a schema and you get typed data back instead of free text.</p>
+
+<svg viewBox="0 0 720 210" role="img" aria-label="An agent is wrapped in an AgentExecutor. It receives a request and sends an AgentExecutorResponse downstream. With response_format, the response contains a typed object.">
+  <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="arrow"/></marker></defs>
+  <text x="20" y="70" class="muted">str / Message /</text>
+  <text x="20" y="86" class="muted">AgentExecutorRequest</text>
+  <line x1="160" y1="80" x2="218" y2="80" class="line" marker-end="url(#a)"/>
+  <rect x="220" y="30" width="230" height="110" rx="10" class="box"/>
+  <text x="234" y="52" class="title">AgentExecutor (auto-wrap)</text>
+  <rect x="245" y="65" width="180" height="55" rx="8" class="hub"/>
+  <text x="260" y="88" class="title">Agent</text>
+  <text x="260" y="106" class="muted">Claude + instructions + tools</text>
+  <line x1="450" y1="80" x2="508" y2="80" class="line" marker-end="url(#a)"/>
+  <rect x="510" y="40" width="200" height="90" rx="8" class="box"/>
+  <text x="522" y="62" class="title">AgentExecutorResponse</text>
+  <text x="522" y="82" class="muted">.agent_response.text</text>
+  <text x="522" y="100" class="muted">.agent_response.value ← typed</text>
+  <text x="522" y="118" class="muted">.full_conversation</text>
+  <text x="20" y="180" class="muted">response_format=Summary (a Pydantic model) → the model must answer in that JSON shape → .value is a Summary object.</text>
+</svg>
+
+<h2>The idea</h2>
+<ul>
+  <li>The builder accepts agents directly. Behind the scenes it wraps each one in an <code>AgentExecutor</code>.</li>
+  <li>An <code>AgentExecutor</code> accepts a string, a message, a list of messages, an <code>AgentExecutorRequest</code>, or a previous <code>AgentExecutorResponse</code>, which makes chaining agents easy.</li>
+  <li>It sends an <code>AgentExecutorResponse</code> downstream. That holds the agent's reply and the full conversation so far.</li>
+  <li><strong>Structured output</strong>: give the agent a <code>response_format</code> (a Pydantic model). The reply then comes back as a typed object via <code>.value</code>, not as prose you'd have to parse.</li>
+</ul>
+<p>Analogy: free text is a phone call ("so, uh, the key points are…"). Structured output is a filled-in form, and every station downstream knows where to find each field.</p>
+
+<h2>Shape for our project</h2>
+<pre><code>class Summary(BaseModel):
+    topic: str
+    exam_objective: str
+    key_concepts: list[str]
+    gotchas: list[str]
+    sources: list[str]
+
+class QuizQuestion(BaseModel):
+    question: str
+    options: list[str]      # 4 options
+    correct_index: int
+    explanation: str</code></pre>
+<p class="muted">Verified: auto-wrapping (<code>_maybe_wrap_agent</code>), the AgentExecutor handlers and <code>AgentExecutorResponse</code> fields (<code>_agent_executor.py</code>), and <code>AgentResponse.value</code> parsing a Pydantic <code>response_format</code> (<code>_types.py</code>), all in core 1.26.0. The Anthropic client maps <code>response_format</code> to Anthropic's <code>output_config.format</code> (<code>agent_framework_anthropic/_chat_client.py</code>). The models above are our proposed design.</p>
+
+<div class="exam">
+  <p><strong>Exam gotchas</strong></p>
+  <ul>
+    <li>Structured output between agents is a reliability tool: it gives you predictable context injection for the next agent and catches errors early (a <code>ValidationError</code> instead of silently bad text).</li>
+    <li>Let the LLM produce <em>content</em> and code produce <em>format</em>: JSON in, a fixed HTML template out. It's cheaper and always valid.</li>
+    <li><code>full_conversation</code> grows with every agent in a chain, and that costs tokens. Passing only a compact summary is <strong>context compaction</strong>, an exam topic.</li>
+  </ul>
+</div>
+</main>
+</body>
+</html>

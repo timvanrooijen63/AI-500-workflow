@@ -1,0 +1,18 @@
+# What NOT to upload when deploying the workflow as a zip.
+# Keep: hosted_workflow.py, study_material_workflow.py, common.py,
+#       requirements.txt, and exame.md (the workflow reads it at startup!).
+.env
+.venv/
+.azure/
+.git/
+.ruff_cache/
+__pycache__/
+*.pyc
+# Foundry installs from requirements.txt; leave out the uv project files.
+pyproject.toml
+uv.lock
+.python-version
+docs/
+AGENTS.md
+# The workflow calls objectives-agent over the network, so it doesn't need its code.
+agents/

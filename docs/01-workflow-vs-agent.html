@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Workflow vs agent</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+<nav><a href="index.html">← Workflows</a></nav>
+<h1>1 · Workflow vs agent</h1>
+<p class="lead">An agent decides its own next step. A workflow is a route you draw in advance.</p>
+
+<svg viewBox="0 0 720 220" role="img" aria-label="Left: an agent loops between the LLM and tools and decides itself. Right: a workflow is a fixed graph of steps connected by edges.">
+  <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="arrow"/></marker></defs>
+  <text x="20" y="24" class="title">Agent: the model picks the path</text>
+  <rect x="40" y="60" width="120" height="60" rx="8" class="hub"/>
+  <text x="70" y="95" class="title">LLM</text>
+  <rect x="210" y="40" width="110" height="36" rx="8" class="box"/><text x="225" y="63">tool A</text>
+  <rect x="210" y="100" width="110" height="36" rx="8" class="box"/><text x="225" y="123">tool B</text>
+  <path d="M160 80 L208 60" class="dash" marker-end="url(#a)"/>
+  <path d="M160 100 L208 115" class="dash" marker-end="url(#a)"/>
+  <text x="40" y="160" class="muted">Loop: think → call tool? → think …</text>
+  <text x="40" y="178" class="muted">Flexible, less predictable.</text>
+
+  <text x="380" y="24" class="title">Workflow: you draw the path</text>
+  <rect x="380" y="70" width="90" height="40" rx="8" class="box"/><text x="398" y="95">step 1</text>
+  <rect x="510" y="40" width="90" height="40" rx="8" class="box"/><text x="528" y="65">step 2a</text>
+  <rect x="510" y="100" width="90" height="40" rx="8" class="box"/><text x="528" y="125">step 2b</text>
+  <rect x="630" y="70" width="80" height="40" rx="8" class="box"/><text x="645" y="95">step 3</text>
+  <path d="M470 85 L508 62" class="line" marker-end="url(#a)"/>
+  <path d="M470 95 L508 118" class="line" marker-end="url(#a)"/>
+  <path d="M600 62 L628 84" class="line" marker-end="url(#a)"/>
+  <path d="M600 118 L628 98" class="line" marker-end="url(#a)"/>
+  <text x="380" y="160" class="muted">Graph: executors (boxes) + edges (arrows).</text>
+  <text x="380" y="178" class="muted">Predictable, testable. A step may itself be an agent.</text>
+</svg>
+
+<h2>The idea</h2>
+<ul>
+  <li><strong>Agent</strong>: an LLM with instructions and tools. At each turn the <em>model</em> decides whether to call a tool, and which one. Good for open-ended tasks.</li>
+  <li><strong>Workflow</strong>: a graph you define in code. Boxes are <strong>executors</strong> (units of work), arrows are <strong>edges</strong> (where the result goes next). Good when you <em>know</em> the steps.</li>
+  <li>They combine well: a workflow step can be an agent. You get agent smarts inside each box, with code-level control over the order.</li>
+</ul>
+<p>Analogy: an agent is a chef who improvises a dish. A workflow is a kitchen line: prep → cook → plate, with a chef at each station.</p>
+
+<h2>In Agent Framework</h2>
+<pre><code>workflow = WorkflowBuilder(start_executor=upper).add_edge(upper, reverse).build()
+result = await workflow.run("hello")
+print(result.get_outputs())   # ['OLLEH']</code></pre>
+<p class="muted">From the <code>WorkflowBuilder</code> docstring in <code>agent_framework_core 1.26.0</code> (installed package source).</p>
+
+<h2>Our project</h2>
+<p>The study-material pipeline has fixed steps (summarize → study page + quiz), so it's a workflow. The <em>summarizer</em> step is an agent, because searching docs is open-ended.</p>
+
+<div class="exam">
+  <p><strong>Exam gotchas</strong></p>
+  <ul>
+    <li>"Decompose goals into workflows, agents, and tools" is a skill on the exam. Rule of thumb: known steps → workflow, open-ended reasoning → agent, a single deterministic action → tool or plain code.</li>
+    <li>Not every executor needs an LLM. Plain code steps are cheaper, faster, and deterministic.</li>
+    <li>A workflow can be wrapped so it looks like an agent from the outside (<code>workflow.as_agent()</code>), so callers don't need to know it's a workflow. For <em>Foundry hosting</em> that route is deprecated: host the workflow itself (see page 7).</li>
+    <li>Microsoft's own rule (Agent Framework overview): "If you can write a function to handle the task, do that instead of using an AI agent."</li>
+  </ul>
+</div>
+</main>
+</body>
+</html>

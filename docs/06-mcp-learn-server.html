@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MCP: the Microsoft Learn server</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+<nav><a href="index.html">← Workflows</a></nav>
+<h1>6 · MCP: the Microsoft Learn server</h1>
+<p class="lead">MCP is a standard plug for tools. One server, and any agent that speaks MCP can use its tools.</p>
+
+<svg viewBox="0 0 720 250" role="img" aria-label="Option A: our code calls the Learn MCP server. Option B: Anthropic's service calls the MCP server on the model's behalf.">
+  <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="arrow"/></marker></defs>
+  <text x="20" y="24" class="title">A · Local MCP client (our process calls the server)</text>
+  <rect x="20" y="40" width="190" height="55" rx="8" class="box"/><text x="34" y="64" class="title">Our agent code</text><text x="34" y="82" class="muted">MCPStreamableHTTPTool</text>
+  <rect x="260" y="40" width="150" height="55" rx="8" class="box"/><text x="274" y="72">Claude API</text>
+  <rect x="500" y="40" width="200" height="55" rx="8" class="hub"/><text x="514" y="64" class="title">Learn MCP server</text><text x="514" y="82" class="muted">learn.microsoft.com/api/mcp</text>
+  <path d="M210 60 L258 60" class="line" marker-end="url(#a)"/><path d="M258 78 L212 78" class="line" marker-end="url(#a)"/>
+  <path d="M210 92 C 300 125, 420 125, 498 92" class="line" marker-end="url(#a)"/>
+  <text x="300" y="132" class="muted">our code makes the tool call</text>
+
+  <text x="20" y="168" class="title">B · Hosted MCP (Anthropic calls the server)</text>
+  <rect x="20" y="185" width="190" height="45" rx="8" class="box"/><text x="34" y="212" class="title">Our agent code</text>
+  <rect x="260" y="185" width="150" height="45" rx="8" class="box"/><text x="274" y="212">Claude API</text>
+  <rect x="500" y="185" width="200" height="45" rx="8" class="hub"/><text x="514" y="212" class="title">Learn MCP server</text>
+  <path d="M210 207 L258 207" class="line" marker-end="url(#a)"/><path d="M410 207 L498 207" class="dash" marker-end="url(#a)"/>
+  <text x="420" y="198" class="muted">Anthropic calls</text>
+</svg>
+
+<h2>The idea</h2>
+<ul>
+  <li><strong>MCP (Model Context Protocol)</strong>: an open standard. A server exposes tools; a client (your agent) discovers them and calls them. You don't write a wrapper per API.</li>
+  <li><strong>Microsoft Learn MCP server</strong>: <code>https://learn.microsoft.com/api/mcp</code>, streamable HTTP, <strong>no authentication</strong>, free.</li>
+  <li>Its tools: <code>microsoft_docs_search</code>, <code>microsoft_docs_fetch</code>, <code>microsoft_code_sample_search</code>. Microsoft warns that the list may change, so clients should list the tools on every connect.</li>
+  <li>Why it fits us: only official docs, so less noise and fewer outdated blog answers than general web search.</li>
+</ul>
+
+<h2>Two ways to connect (both exist in Agent Framework)</h2>
+<pre><code># A: our process is the MCP client
+learn = MCPStreamableHTTPTool(name="learn", url="https://learn.microsoft.com/api/mcp")
+
+# B: Anthropic's service is the MCP client (server must be publicly reachable)
+learn = AnthropicClient.get_mcp_tool(name="learn", url="https://learn.microsoft.com/api/mcp")</code></pre>
+<p>Which to choose is an open design question: A gives us visibility (we see every tool call in our traces). B is less code and fewer round trips through our container.</p>
+<p class="muted">Endpoint, transport, auth and tool names: learn.microsoft.com/training/support/mcp and /mcp-developer-reference. Both classes: installed package source (<code>agent_framework/_mcp.py</code>, <code>agent_framework_anthropic/_chat_client.py</code>). Not yet tested by us.</p>
+
+<div class="exam">
+  <p><strong>Exam gotchas</strong></p>
+  <ul>
+    <li>MCP standardizes <strong>agent → tool</strong>. A2A standardizes <strong>agent → agent</strong>. Know which protocol fits which connection.</li>
+    <li>Tool results are untrusted input: validate them and think about prompt injection from fetched pages ("tool result validation" and the guardrails on tool responses).</li>
+    <li>Plan for a fallback when the MCP server is down or slow (tool error handling).</li>
+    <li>Production MCP servers you build yourself can run on Azure Functions or behind API Management (both on the study guide).</li>
+  </ul>
+</div>
+</main>
+</body>
+</html>
