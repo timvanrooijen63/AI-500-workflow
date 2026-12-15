@@ -3,7 +3,7 @@
 Shows:
 - Executors (classes with an @handler) and edges between them.
 - Multi-agent: the Objectives step calls the SEPARATELY DEPLOYED hosted agent "objectives-agent"
-  over the network (FoundryAgent, Responses protocol). This workflow has no LLM code of its own.
+  over the network (A2AAgent, A2A protocol). This workflow has no LLM code of its own.
 - Objectives: code reads the exam skills from exame.md, the remote agent picks the
   relevant ones by NUMBER (JSON), and code validates those numbers.
 - Sequential steps: Objectives -> Summarizer.
@@ -11,7 +11,9 @@ Shows:
 - Fan-in: the Publisher waits for both branches and gets a list of their results.
 
 Needs FOUNDRY_PROJECT_ENDPOINT in .env and `az login` (the call to objectives-agent uses your
-Azure identity; in Foundry it uses the workflow's managed identity). The dummy steps just build a string,
+Azure identity; in Foundry it uses the workflow's own agent identity).
+Optional OBJECTIVES_A2A_URL overrides where objectives-agent lives, e.g. a local copy:
+      OBJECTIVES_A2A_URL=http://localhost:8088/a2a uv run study_material_workflow.py rag The dummy steps just build a string,
 so you can watch how messages flow. The fake 1-second "work" in the two branches shows that they
 run in parallel (total ~1 s, not ~2 s).
 
@@ -20,6 +22,7 @@ Run:  uv run study_material_workflow.py "human-in-the-loop"
 """
 
 import asyncio
+import os
 import sys
 import time
 from dataclasses import dataclass
@@ -34,7 +37,8 @@ from agent_framework import (
     handler,
     register_checkpoint_type,
 )
-from agent_framework.foundry import FoundryAgent
+import httpx
+from agent_framework.a2a import A2AAgent
 from azure.identity.aio import DefaultAzureCredential
 from dotenv import load_dotenv
 from pydantic import BaseModel
@@ -51,9 +55,34 @@ OBJECTIVES_AGENT = "objectives-agent"  # the `name:` of that service in azure.ya
 CREDENTIAL = DefaultAzureCredential()
 
 
+class EntraAuth(httpx.Auth):
+    """Puts a fresh Entra token on every request to objectives-agent.
+
+    A2A in Foundry only accepts Entra ID (no keys). The audience is Foundry itself
+    (https://ai.azure.com). The credential caches the token and renews it when needed.
+    """
+
+    async def async_auth_flow(self, request: httpx.Request):
+        token = await CREDENTIAL.get_token("https://ai.azure.com/.default")
+        request.headers["Authorization"] = f"Bearer {token.token}"
+        yield request
+
+
+def objectives_url() -> str:
+    """Where objectives-agent's A2A door is: the agent's endpoint, protocol a2a."""
+    if url := os.environ.get("OBJECTIVES_A2A_URL"):  # e.g. a local copy for testing
+        return url
+    project = setting("FOUNDRY_PROJECT_ENDPOINT")
+    # Exactly the URL in Foundry's agent card (.../a2a/agentCard/v1.0): NO ?api-version.
+    # With ?api-version=v1 Foundry answers 404.
+    return f"{project}/agents/{OBJECTIVES_AGENT}/endpoint/protocols/a2a"
+
+
 def log(step: str, text: str) -> None:
     # Elapsed time makes the parallel branches visible in the output.
-    print(f"[{time.perf_counter() - START:4.1f}s] {step:<14} {text}")
+    # flush=True: in a container stdout is not a terminal, so Python buffers prints and a
+    # failing run can lose them. Flushing makes each line show up in `azd ai agent monitor`.
+    print(f"[{time.perf_counter() - START:4.1f}s] {step:<14} {text}", flush=True)
 
 
 # --- The contract with the remote agent. ------------------------------------------
@@ -106,11 +135,11 @@ EXAM_SKILLS = load_exam_skills(EXAM_FILE)  # read once at startup, not per run
 class Objectives(Executor):
     """A custom executor that CALLS an agent: code before the call, and code after it.
 
-    The agent here is a FoundryAgent: a local stand-in for the remote hosted agent.
-    agent.run() looks the same as for a local Agent, but goes over HTTPS.
+    The agent here is an A2AAgent: a local stand-in for the remote hosted agent.
+    agent.run() looks the same as for a local Agent, but sends an A2A message over HTTPS.
     """
 
-    def __init__(self, agent: FoundryAgent, id: str):
+    def __init__(self, agent: A2AAgent, id: str):
         super().__init__(id=id)
         self.agent = agent
 
@@ -122,7 +151,14 @@ class Objectives(Executor):
 
         # The remote call. The remote agent owns its answer format, so we don't send one;
         # we only check that the text it returns matches the contract (fails loudly if not).
+        # Over A2A our workflow calls with its OWN agent identity; no end user is needed.
         response = await self.agent.run(prompt)
+        if not response.text:
+            # Fail with a clear message instead of a confusing ValidationError below.
+            # print() first: the hosting layer logs only the exception's CLASS name.
+            problem = f"{OBJECTIVES_AGENT} returned no output over A2A"
+            log("objectives", problem)
+            raise RuntimeError(problem)
         selection = SkillSelection.model_validate_json(response.text)
 
         # After: code validates. Only numbers that exist count; the text comes from OUR list,
@@ -196,14 +232,12 @@ def build_workflow(request: object = None) -> Workflow:
     """
     # Executor ids show up in logs and traces, so give them readable names.
     # Keep ids and the workflow name STABLE: checkpoints are stored per id.
-    remote = FoundryAgent(
-        project_endpoint=setting("FOUNDRY_PROJECT_ENDPOINT"),
-        agent_name=OBJECTIVES_AGENT,  # hosted agents have no version to pin, only a name
-        credential=CREDENTIAL,
-        # Hosted agents are only reachable via their own endpoint
-        # (.../agents/<name>/endpoint/protocols/openai/responses); allow_preview selects it.
-        # Without it Foundry answers 400 "Hosted agents can only be called through the agent endpoint".
-        allow_preview=True,
+    # The remote agent over A2A. We give the URL, not an agent card: Foundry's card lists
+    # the platform's own address, and the URL is all the client needs.
+    remote = A2AAgent(
+        name=OBJECTIVES_AGENT,
+        url=objectives_url(),
+        http_client=httpx.AsyncClient(auth=EntraAuth(), timeout=120),  # Haiku needs a few seconds
     )
     objectives = Objectives(remote, id="objectives")
     summarizer = Summarizer(id="summarizer")

@@ -9,6 +9,43 @@ resolution-markers = [
 ]
 
 [[package]]
+name = "a2a-sdk"
+version = "1.4.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "google-api-core" },
+    { name = "googleapis-common-protos" },
+    { name = "httpx" },
+    { name = "json-rpc" },
+    { name = "packaging" },
+    { name = "protobuf" },
+    { name = "pydantic" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/da/91/945751cf26550653fc500c20a04e1865c19a3ae5f84cd4bf3b5883004d15/a2a_sdk-1.4.1.tar.gz", hash = "sha256:46b43ed5610e6aa5b6a927404d88ab1c3d90a366a222f6bf98210351c6834fa6", size = 469964, upload-time = "2026-12-08T11:13:58.872Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/0a/e4/7fcc3799dec6c6543225e098cb4de9c925a07a817bbefd11fd9f1b2ae12c/a2a_sdk-1.4.1-py3-none-any.whl", hash = "sha256:8f08c76a6e2cab98c06aa3325f0f30a73f6c23eee7b7c573ad64083a4e912ff0", size = 312469, upload-time = "2026-12-08T11:13:57.598Z" },
+]
+
+[package.optional-dependencies]
+http-server = [
+    { name = "sse-starlette" },
+    { name = "starlette" },
+]
+
+[[package]]
+name = "agent-framework-a2a"
+version = "1.0.0b261112"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "a2a-sdk" },
+    { name = "agent-framework-core" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/59/8d/99a9237154e036943ad655285edd9e960b768a7c48feffe2f76a1ac68e27/agent_framework_a2a-1.0.0b261112.tar.gz", hash = "sha256:1c15ca92ddbfb7b7902057fb6b0dc37eb98c13f96fe2a05e17157288a0234288", size = 23585, upload-time = "2026-11-12T18:24:58.608Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/cd/39/2825d1b2853131c8f06c377c8bfc6c1245aa6cee6ce3984ccfe4c2c361a5/agent_framework_a2a-1.0.0b261112-py3-none-any.whl", hash = "sha256:3e868d0ca3a2660503e77ad203be834c266aa7903b3b84c9818d6315eb783b2a", size = 24142, upload-time = "2026-11-12T18:25:38.531Z" },
+]
+
+[[package]]
 name = "agent-framework-anthropic"
 version = "1.0.0b261112"
 source = { registry = "https://pypi.org/simple" }
@@ -292,8 +329,23 @@ wheels = [
 ]
 
 [[package]]
+name = "azure-ai-agentserver-a2a"
+version = "1.0.0b1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "a2a-sdk", extra = ["http-server"] },
+    { name = "azure-ai-agentserver-core" },
+    { name = "opentelemetry-api" },
+    { name = "starlette" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/31/0f/90f54ab7794f953591a5c5314a5cb0b281137897164f2b41b5c3dd6bd25e/azure_ai_agentserver_a2a-1.0.0b1.tar.gz", hash = "sha256:6a110fe6c8f5c7290cf7562c9aeb6966c0f517d349f7e484c1a529a320ad7cbe", size = 53264, upload-time = "2026-11-05T09:56:29.422Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/a9/6f/315b94869499ec83e312d2f6f1345ef788bcb8808d3b40ef7dc939d72b29/azure_ai_agentserver_a2a-1.0.0b1-py3-none-any.whl", hash = "sha256:e54dc54b88747023c42da6b3d3737b9568ef3b2823079ae594562392f292ebc2", size = 21232, upload-time = "2026-11-05T09:56:31.017Z" },
+]
+
+[[package]]
 name = "azure-ai-agentserver-core"
-version = "2.3.0"
+version = "2.4.0b1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
@@ -306,9 +358,9 @@ dependencies = [
     { name = "opentelemetry-sdk" },
     { name = "starlette" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/8e/16/ad04c9b9181bdc0f8a2d1f647b2f8cd34d16b928654affc0204794fcaa19/azure_ai_agentserver_core-2.3.0.tar.gz", hash = "sha256:929daed75087729f892969390f6fd4beff5e71ff6fdaaf832194da66fee460a3", size = 435842, upload-time = "2026-10-30T05:27:05.517Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/dd/9f/651c0dea383e593303bfd007375e34e8f802e0815dbf2a13ea5d2cdf78e0/azure_ai_agentserver_core-2.4.0b1.tar.gz", hash = "sha256:d08101bb45a0fd3cddde0814202fffaaebaa219181b23791a6fe9562b92b6b94", size = 470548, upload-time = "2026-12-02T17:21:13.309Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/96/4c/754aa4e564f03565bddcab17e9c9ef6d20cd21d829a78a2434efeec81bf9/azure_ai_agentserver_core-2.3.0-py3-none-any.whl", hash = "sha256:ecdedb62fc7048396ebb7b90502affbe55829799bc52b867c3dbb5f17bdfba6f", size = 225886, upload-time = "2026-10-30T05:27:07.339Z" },
+    { url = "https://files.pythonhosted.org/packages/1e/7e/48dbf8fd48fd36fcff13917aa2488d4ea09fea36bd7bde1a759ae1b2837f/azure_ai_agentserver_core-2.4.0b1-py3-none-any.whl", hash = "sha256:a721214ac330eb78b6feb06138973bcd62c811e9dd5f955b771afe0a3d69dbd9", size = 234350, upload-time = "2026-12-02T17:21:15.083Z" },
 ]
 
 [[package]]
@@ -788,6 +840,36 @@ wheels = [
 ]
 
 [[package]]
+name = "google-api-core"
+version = "2.46.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "google-auth" },
+    { name = "googleapis-common-protos" },
+    { name = "opentelemetry-api" },
+    { name = "proto-plus" },
+    { name = "protobuf" },
+    { name = "requests" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/d8/6d/435b9124a9fd9f93e81c305648266221ed45c48266e19e992b659f7037b1/google_api_core-2.46.1.tar.gz", hash = "sha256:38799a020795873a0292d5a0a9d427639f35d817c42e43d67de06c7cfe4b4b4c", size = 315811, upload-time = "2026-12-10T20:52:14.828Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/69/0d/20d531e1bc345428597f29a48875c0fc0d64b657718e1e81e792120b16e4/google_api_core-2.46.1-py3-none-any.whl", hash = "sha256:e6566c90684b200da451f0a6ea18b4d398092e09f166349447a7144b61a843a7", size = 234001, upload-time = "2026-12-10T20:52:10.683Z" },
+]
+
+[[package]]
+name = "google-auth"
+version = "2.63.6"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "cryptography" },
+    { name = "pyasn1-modules" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/2b/68/436cd7aa8693c7847ed6a1ba005646d515f0d953952a1a452e5d5c40b6b0/google_auth-2.63.6.tar.gz", hash = "sha256:726e51026e783101621746efabc8331ab2bf5551dd752e18f9f3af5f7e1a694f", size = 445099, upload-time = "2026-12-14T18:37:11.643Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/48/e5/7b9456f3cf7e2e20dc6c3e47aafb085ed3c5c50215f0c3e32955aac5dc45/google_auth-2.63.6-py3-none-any.whl", hash = "sha256:c42e7b4d62e15881fd41c222faa23b282c50b49814402c06f1dbe19619505606", size = 282518, upload-time = "2026-12-14T18:37:09.918Z" },
+]
+
+[[package]]
 name = "googleapis-common-protos"
 version = "1.76.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1016,6 +1098,15 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/c1/43/f7adc61beb4d2f9990ad802856324cfa5968f6b54c9dff91e16acc866b0b/jiter-0.19.0-graalpy313-graalpy253_313_native-macosx_11_0_arm64.whl", hash = "sha256:50f9e5bde6bef0eef6a12315088e635b19d50cbceec745615eb8614f6bf4b52c", size = 277105, upload-time = "2026-11-06T15:03:29.514Z" },
     { url = "https://files.pythonhosted.org/packages/5d/56/9d34c6a580f010259c136a1354d0e51cbe1293aef4def5f6c42347c73727/jiter-0.19.0-graalpy313-graalpy253_313_native-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:42efe1a711c0745b6098b8bff931b0a2e7fff36098cbc2dc16b76497f1cbe834", size = 300134, upload-time = "2026-11-06T15:03:30.774Z" },
     { url = "https://files.pythonhosted.org/packages/e7/b7/dd4360ad780ea1455ff2607b43cd9fcd0fd785ae366c8a632785010e92ff/jiter-0.19.0-graalpy313-graalpy253_313_native-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:2c82005ee84b348cee72a8df6672b5d6c9fe9db4b81c98b84a28155d447d2348", size = 300943, upload-time = "2026-11-06T15:03:32.042Z" },
+]
+
+[[package]]
+name = "json-rpc"
+version = "1.15.3"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/4c/8a/ed4d1a0e4c9cd23d946e533f8fb33a2cbe0b27cc1f99519ad004cd17bbd8/json_rpc-1.15.3.tar.gz", hash = "sha256:50888459ef937829c4cf13bdfdf734163d2e8927dd541f045b79638a56fad450", size = 37973, upload-time = "2026-12-05T23:04:44.543Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/e6/c7/4a8ad141f4997ca4a06173a6bafe4a084b5bc52dcf895885b1b83fc1b6bd/json_rpc-1.15.3-py2.py3-none-any.whl", hash = "sha256:4829eccb08c8d023e54defb5c8c4bd7ff95fb347cfe26441e626b75f12d05fd3", size = 50539, upload-time = "2026-12-05T23:04:43.368Z" },
 ]
 
 [[package]]
@@ -1853,6 +1944,18 @@ wheels = [
 ]
 
 [[package]]
+name = "proto-plus"
+version = "1.29.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "protobuf" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/46/70/783e33ffbb4466cc154a94f79b869b92a451e2bd45605054e68ff68b7af6/proto_plus-1.29.0.tar.gz", hash = "sha256:cfb4e62ad7e13dd18f346cabbda00cab39930d36a05791fd81ddb074d6ee884f", size = 58592, upload-time = "2026-09-29T19:26:15.963Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/b1/05/a3ef5b1161498e7b5a2a60288a9cf41b9149e94555423a43ec536737ac1a/proto_plus-1.29.0-py3-none-any.whl", hash = "sha256:8acd070469a7aaf43f440b022ef9757c8cac1a9f866e933f59ae98669ddc6c8b", size = 50786, upload-time = "2026-09-29T19:25:50.409Z" },
+]
+
+[[package]]
 name = "protobuf"
 version = "7.37.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1893,6 +1996,27 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/04/78/0acd37ca84ce3ddffaa92ef0f571e073faa6d8ff1f0559ab1272188ea2be/psutil-7.2.2-cp36-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:b58fabe35e80b264a4e3bb23e6b96f9e45a3df7fb7eed419ac0e5947c61e47cc", size = 148266, upload-time = "2026-01-28T18:15:31.597Z" },
     { url = "https://files.pythonhosted.org/packages/b4/90/e2159492b5426be0c1fef7acba807a03511f97c5f86b3caeda6ad92351a7/psutil-7.2.2-cp37-abi3-win_amd64.whl", hash = "sha256:eb7e81434c8d223ec4a219b5fc1c47d0417b12be7ea866e24fb5ad6e84b3d988", size = 137737, upload-time = "2026-01-28T18:15:33.849Z" },
     { url = "https://files.pythonhosted.org/packages/8c/c7/7bb2e321574b10df20cbde462a94e2b71d05f9bbda251ef27d104668306a/psutil-7.2.2-cp37-abi3-win_arm64.whl", hash = "sha256:8c233660f575a5a89e6d4cb65d9f938126312bca76d8fe087b947b3a1aaac9ee", size = 134617, upload-time = "2026-01-28T18:15:36.514Z" },
+]
+
+[[package]]
+name = "pyasn1"
+version = "0.6.5"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/88/7e/3c0da41061a2021cac7cd524fd57092adbe5b515e8bf9005702e366802e2/pyasn1-0.6.5.tar.gz", hash = "sha256:6b11616a6bcf3a40e635f082bb232fa57b5e0dd7f517bd7ddd69ec3794508a47", size = 155152, upload-time = "2026-10-27T06:32:49.125Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/19/1f/3eefd5c84c35cae44549ce1c7f7e58f7945b34f5a6bce07a135438522073/pyasn1-0.6.5-py3-none-any.whl", hash = "sha256:4017b0fce125096b8573b39c989fdb1a4b19cf761e683398184550fea0e66587", size = 84807, upload-time = "2026-10-27T06:32:48.045Z" },
+]
+
+[[package]]
+name = "pyasn1-modules"
+version = "0.4.2"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pyasn1" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/e9/e6/78ebbb10a8c8e4b61a59249394a4a594c1a7af95593dc933a349c8d00964/pyasn1_modules-0.4.2.tar.gz", hash = "sha256:677091de870a80aae844b1ca6134f54652fa2c8c5a52aa396440ac3106e941e6", size = 307892, upload-time = "2025-03-28T02:41:22.17Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/47/8d/d529b5d697919ba8c11ad626e835d4039be708a35b0d22de83a269a6682c/pyasn1_modules-0.4.2-py3-none-any.whl", hash = "sha256:29253a9207ce32b64c3ac6600edc75368f98473906e8fd1043bd6b5b1de2c14a", size = 181259, upload-time = "2025-03-28T02:41:19.028Z" },
 ]
 
 [[package]]
@@ -2421,18 +2545,24 @@ name = "workflow"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
+    { name = "agent-framework-a2a" },
     { name = "agent-framework-anthropic" },
     { name = "agent-framework-foundry" },
     { name = "agent-framework-foundry-hosting" },
+    { name = "azure-ai-agentserver-a2a" },
+    { name = "azure-ai-agentserver-core" },
     { name = "azure-identity" },
     { name = "python-dotenv" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "agent-framework-a2a", specifier = ">=1.0.0b261112" },
     { name = "agent-framework-anthropic", specifier = ">=1.0.0b261112" },
     { name = "agent-framework-foundry", specifier = ">=2.0.0" },
     { name = "agent-framework-foundry-hosting", specifier = ">=1.0.0b261208" },
+    { name = "azure-ai-agentserver-a2a", specifier = "==1.0.0b1" },
+    { name = "azure-ai-agentserver-core", specifier = ">=2.3.1b1" },
     { name = "azure-identity", specifier = ">=1.27.1" },
     { name = "python-dotenv", specifier = ">=1.2.4" },
 ]

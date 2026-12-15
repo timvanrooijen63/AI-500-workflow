@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A2A protocol</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+<nav><a href="index.html">← Workflows</a></nav>
+<h1>11 · A2A: how agents talk to agents</h1>
+<p class="lead"><strong>A2A (Agent2Agent)</strong> is an open protocol for one agent to call another, across vendors and frameworks. Think of it as a shared phone system: every agent publishes a business card (what it can do), and others call it with a standard message format. Our workflow calls objectives-agent this way.</p>
+
+<h2>The idea in four parts</h2>
+<ul>
+  <li><strong>Agent card</strong>: a JSON "business card" at a well-known URL: name, description, skills, and where and how to call it. Callers read it to discover the agent.</li>
+  <li><strong>JSON-RPC over HTTPS</strong>: the caller sends a method like <code>SendMessage</code> with a message made of <em>parts</em> (text, data, files).</li>
+  <li><strong>Message or task</strong>: the agent answers with a single <strong>message</strong> (quick reply, what we do) or creates a <strong>task</strong> with a state (<code>working</code>, <code>input-required</code>, <code>completed</code>) for long-running work you can poll, stream or cancel.</li>
+  <li><strong>Opaque agents</strong>: the caller doesn't see the other agent's tools, memory or model. It only sees the card and the answers.</li>
+</ul>
+
+<h2>Who does what, end to end</h2>
+<svg viewBox="0 0 720 400" role="img" aria-label="Caller side: the Objectives executor calls A2AAgent.run, EntraAuth adds a token, and a JSON-RPC SendMessage goes to the Foundry endpoint. Foundry checks Entra and forwards to the container's /a2a route. In the container: platform middleware stores call and user IDs, the a2a-sdk JSON-RPC dispatcher maps SendMessage to DefaultRequestHandler, which builds a RequestContext and calls our ObjectivesExecutor.execute, which runs the agent and puts one reply message on the event queue.">
+  <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="arrow"/></marker></defs>
+  <rect x="10" y="10" width="220" height="380" rx="10" class="box"/>
+  <text x="22" y="32" class="title">Caller: workflow</text>
+  <rect x="22" y="48" width="196" height="40" rx="6" class="hub"/><text x="32" y="73">Objectives executor</text>
+  <rect x="22" y="104" width="196" height="40" rx="6" class="hub"/><text x="32" y="129">A2AAgent.run(prompt)</text>
+  <rect x="22" y="160" width="196" height="40" rx="6" class="hub"/><text x="32" y="185">EntraAuth: + token</text>
+  <path d="M120 88 V102 M120 144 V158" class="line" marker-end="url(#a)"/>
+  <text x="22" y="226" class="muted">POST …/protocols/a2a</text>
+  <text x="22" y="242" class="muted">{"method":"SendMessage",</text>
+  <text x="22" y="258" class="muted"> "params":{"message":…}}</text>
+  <line x1="218" y1="180" x2="256" y2="180" class="line" marker-end="url(#a)"/>
+
+  <rect x="258" y="140" width="110" height="80" rx="8" class="warnbox"/>
+  <text x="268" y="162" class="title">Foundry</text><text x="268" y="180" class="muted">checks Entra,</text><text x="268" y="196" class="muted">adds call ID,</text><text x="268" y="212" class="muted">forwards</text>
+  <line x1="368" y1="180" x2="396" y2="180" class="line" marker-end="url(#a)"/>
+
+  <rect x="398" y="10" width="312" height="380" rx="10" class="box"/>
+  <text x="410" y="32" class="title">Receiver: objectives-agent container</text>
+  <rect x="410" y="44" width="288" height="44" rx="6" class="hub"/><text x="420" y="63">1 · POST /a2a → platform middleware</text><text x="420" y="80" class="muted">stores call ID + user ID (azure-ai-agentserver-a2a)</text>
+  <rect x="410" y="100" width="288" height="44" rx="6" class="hub"/><text x="420" y="119">2 · JSON-RPC dispatcher</text><text x="420" y="136" class="muted">"SendMessage" → handler.on_message_send (a2a-sdk)</text>
+  <rect x="410" y="156" width="288" height="44" rx="6" class="hub"/><text x="420" y="175">3 · DefaultRequestHandler</text><text x="420" y="192" class="muted">builds RequestContext, task store (a2a-sdk)</text>
+  <rect x="410" y="212" width="288" height="44" rx="6" class="warnbox"/><text x="420" y="231" class="title">4 · ObjectivesExecutor.execute</text><text x="420" y="248" class="muted">OUR code: the only part we wrote</text>
+  <rect x="410" y="268" width="288" height="44" rx="6" class="hub"/><text x="420" y="287">5 · create_agent().run(text)</text><text x="420" y="304" class="muted">Agent Framework → Claude Haiku → JSON</text>
+  <rect x="410" y="324" width="288" height="44" rx="6" class="hub"/><text x="420" y="343">6 · event_queue.enqueue_event(msg)</text><text x="420" y="360" class="muted">reply goes back as the JSON-RPC result</text>
+  <path d="M554 88 V98 M554 144 V154 M554 200 V210 M554 256 V266 M554 312 V322" class="line" marker-end="url(#a)"/>
+</svg>
+
+<h2>The code we wrote (receiver)</h2>
+<p>Steps 1–3 and 6 are library code. We write one <strong>executor</strong> (step 4) and the <strong>card</strong>:</p>
+<pre><code>class ObjectivesExecutor(AgentExecutor):          # a2a-sdk interface
+    async def execute(self, context, event_queue):
+        text = context.get_user_input()           # text parts of the incoming message
+        response = await create_agent().run(text) # our Agent Framework agent
+        await event_queue.enqueue_event(
+            new_text_message(response.text, context_id=context.context_id))  # one reply
+
+A2AAgentServerHost(agent_card=CARD, agent_executor=ObjectivesExecutor()).run()</code></pre>
+<p class="muted">Note: "executor" here is A2A's word (the code that answers a message). It is not a workflow executor.</p>
+
+<h2>The code we wrote (caller)</h2>
+<pre><code>remote = A2AAgent(name="objectives-agent", url=objectives_url(),
+                  http_client=httpx.AsyncClient(auth=EntraAuth()))
+response = await remote.run(prompt)   # same interface as a local Agent</code></pre>
+
+<h2>A2A in Foundry: the door and the language</h2>
+<div class="table-wrap"><table>
+  <tr><th></th><th>Endpoint (the door)</th><th>Container (the language)</th></tr>
+  <tr><td>What</td><td>Which protocols Foundry exposes, and who may call (Entra)</td><td>Which protocol your server actually speaks</td></tr>
+  <tr><td>Where</td><td><code>agentEndpoint:</code> in <code>azure.yaml</code></td><td><code>protocols: a2a 1.0.0</code> in <code>azure.yaml</code> + <code>A2AAgentServerHost</code> in Python</td></tr>
+  <tr><td>Applied by</td><td><code>azd ai agent endpoint update</code> (no new version), or a deploy</td><td>A deploy</td></tr>
+</table></div>
+<p>We learned this the hard way: with only the door open, Foundry answered <code>-32099: The requested A2A operation is not supported for this hosted-agent target</code>. Foundry does <strong>not</strong> translate A2A into Responses; the container must speak A2A itself ("native passthrough", preview). Platform config like the door lives in <code>azure.yaml</code>: that <em>is</em> code (infrastructure as code), just not Python.</p>
+
+<h2>A2A vs Responses for agent-to-agent</h2>
+<div class="table-wrap"><table>
+  <tr><th></th><th>Responses endpoint</th><th>A2A endpoint</th></tr>
+  <tr><td>Made for</td><td>People and apps chatting with an agent</td><td>Agents calling agents</td></tr>
+  <tr><td>Caller without a user (agent identity)</td><td>Refused by the Responses host: "require a trusted user ID" (<a href="10-agent-identity.html">page 10</a>)</td><td>Accepted if the platform call ID is present (task store: user ID <em>or</em> call ID)</td></tr>
+  <tr><td>Discovery</td><td>None: you must know the agent</td><td>Agent card with skills</td></tr>
+  <tr><td>Interop</td><td>OpenAI-style API</td><td>Open standard, any vendor or framework</td></tr>
+</table></div>
+
+<div class="note">
+  <p><strong>Not verified yet</strong></p>
+  <ul>
+    <li>The full hosted run (workflow → objectives-agent over A2A in Foundry). Tested locally end to end; the hosted storage check is read from source, not tested.</li>
+    <li>Whether the caller needs <strong>Foundry Agent Consumer</strong> on the project. The docs say so; we assign it to be safe.</li>
+    <li>After <code>endpoint update</code>, <code>Isolation</code> changed from <code>Entra</code> to <code>(not specified)</code>. Effect unknown.</li>
+  </ul>
+</div>
+
+<div class="exam">
+  <p><strong>Exam gotchas</strong></p>
+  <ul>
+    <li><strong>A2A vs MCP</strong>: MCP connects an agent to <em>tools and data</em>; A2A connects an agent to <em>another agent</em> (opaque, with its own reasoning).</li>
+    <li>The <strong>agent card</strong> is how agents discover each other's skills. In Foundry it's served at a <em>versioned</em> URL (<code>…/a2a/agentCard/v1.0</code>), not only the well-known one.</li>
+    <li><strong>Message vs task</strong>: quick answers use a message; long-running or human-in-the-loop work uses a task with states.</li>
+    <li>In Foundry, A2A always needs <strong>Entra ID</strong>: no keys, no anonymous card. The caller needs an endpoint role (Foundry Agent Consumer / Foundry User).</li>
+    <li><strong>Use the URL from the agent card, exactly.</strong> Foundry's card says <code>…/endpoint/protocols/a2a</code>. We added <code>?api-version=v1</code> (like the Responses URL) and got <code>404</code>. Also: <code>azd ai agent invoke --protocol a2a</code> returned <code>-32099</code> while a direct <code>SendMessage</code> to the card URL worked (Dec 2026).</li>
+    <li><strong>Endpoint protocols ≠ container protocols.</strong> Opening <code>a2a</code> on the endpoint doesn't make your agent speak A2A.</li>
+    <li>Auth options for A2A connections: app-only (the calling agent's identity) or user context (<code>UserEntraToken</code>, <code>AgentOnBehalfOfUser</code> preview).</li>
+  </ul>
+</div>
+<p class="muted">Sources: learn.microsoft.com <a href="https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/azure-yaml-reference">azure.yaml reference</a>, <a href="https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/enable-agent-to-agent-endpoint">Enable incoming A2A</a>, <a href="https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-to-agent-authentication">A2A authentication</a>; installed source of <code>azure-ai-agentserver-a2a</code> 1.0.0b1 (<code>_host.py</code>, <code>_foundry_task_store.py</code>) and <code>a2a-sdk</code> 1.4.1 (<code>jsonrpc_dispatcher.py</code>, <code>default_request_handler.py</code>). Checked Dec 2026.</p>
+</main>
+</body>
+</html>

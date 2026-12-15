@@ -1,0 +1,12 @@
+[2026-12-15T18:18:04+01:00] Authentication: AzureDeveloperCLICredential.GetToken() acquired a token for scope "https://ai.azure.com/.default"
+[2026-12-15T18:18:04+01:00] Retry: =====> Try=1 for GET https://timvanrooijen63-ai-500-resource.services.ai.azure.com/api/projects/timvanrooijen63-ai-500/agents/objectives-agent
+[2026-12-15T18:18:04+01:00] Request: ==> OUTGOING REQUEST (Try=1)
+   GET https://timvanrooijen63-ai-500-resource.services.ai.azure.com/api/projects/timvanrooijen63-ai-500/agents/objectives-agent
+   Authorization: REDACTED
+   User-Agent: azsdk-go-azure-ai-agents/v1.0.0 (go1.26.4; linux),azd-ext-azure-ai-agents/1.3.0
+   X-Ms-Correlation-Request-Id: cede6502-b181-e7d0-6767-31e823674d90
+
+[2026-12-15T18:18:04+01:00] Response: ==> REQUEST/RESPONSE (Try=1/263.066178ms, OpTime=263.187155ms) -- RESPONSE RECEIVED | GET https://timvanrooijen63-ai-500-resource.services.ai.azure.com/api/projects/timvanrooijen63-ai-500/agents/objectives-agent | X-Ms-Correlation-Request-Id: cede6502-b181-e7d0-6767-31e823674d90 | RESPONSE Status: 200 OK | Apim-Request-Id: REDACTED | X-Request-Id: 25970b27155a4773cb736f9938272b42 | [response body omitted]
+[2026-12-15T18:18:04+01:00] Retry: response 200
+[2026-12-15T18:18:04+01:00] Retry: exit due to non-retriable status code
+[2026-12-15T18:18:04+01:00] Authentication: AzureDeveloperCLICredential.GetToken() acquired a token for scope "https://ai.azure.com/.default"

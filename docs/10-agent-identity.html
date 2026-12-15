@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent identity</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+<nav><a href="index.html">← Workflows</a></nav>
+<h1>10 · Agent identity: two ways for agents to call agents</h1>
+<p class="lead">When our workflow calls objectives-agent, whose badge does it show? <strong>The user's</strong> (option A) or <strong>its own</strong> (option B)? We use option B. Our <code>agent_identity_role.sh</code> script is what makes it work.</p>
+
+<h2>First: every hosted agent has its own badge</h2>
+<ul>
+  <li>"Each hosted agent deployed to a Foundry project gets its own dedicated Microsoft Entra ID (agent identity)". Our code picks it up through <code>DefaultAzureCredential</code>.</li>
+  <li>Find it: <code>azd ai agent show &lt;name&gt; -o json</code> → <code>instance_identity.principal_id</code>.</li>
+  <li>It starts with <strong>no permissions</strong>. You grant it roles, like any service principal.</li>
+  <li>A hosted agent stores its state (sessions, history) <strong>per user</strong>. So on every request it needs to know: <em>which user is this for?</em></li>
+</ul>
+
+<h2>The two options</h2>
+<svg viewBox="0 0 720 290" role="img" aria-label="Option A: the user's token travels from the user through the workflow to objectives-agent, which sees the user. Option B: the workflow uses its own agent identity token; objectives-agent sees the workflow agent, and with the impersonation role the workflow may add a user ID header.">
+  <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="arrow"/></marker></defs>
+  <text x="10" y="20" class="title">A · Pass the user's token (delegated)</text>
+  <rect x="10" y="32" width="110" height="44" rx="8" class="box"/><text x="38" y="59">User</text>
+  <line x1="120" y1="54" x2="258" y2="54" class="line" marker-end="url(#a)"/>
+  <text x="130" y="46" class="muted">user token</text>
+  <rect x="260" y="32" width="150" height="44" rx="8" class="box"/><text x="276" y="59">workflow</text>
+  <line x1="410" y1="54" x2="528" y2="54" class="line" marker-end="url(#a)"/>
+  <text x="418" y="46" class="muted">user token</text>
+  <rect x="530" y="32" width="180" height="44" rx="8" class="hub"/><text x="542" y="52">objectives-agent</text><text x="542" y="68" class="muted">sees: the user</text>
+
+  <text x="10" y="128" class="title">B · Use the agent's own ID (app-only) ← we use this</text>
+  <rect x="10" y="140" width="110" height="44" rx="8" class="box"/><text x="38" y="167">User</text>
+  <line x1="120" y1="162" x2="258" y2="162" class="line" marker-end="url(#a)"/>
+  <text x="130" y="154" class="muted">user token</text>
+  <rect x="260" y="140" width="150" height="44" rx="8" class="box"/><text x="276" y="160">workflow</text><text x="276" y="176" class="muted">own agent ID</text>
+  <line x1="410" y1="162" x2="528" y2="162" class="line" marker-end="url(#a)"/>
+  <text x="418" y="154" class="muted">agent token</text>
+  <rect x="530" y="140" width="180" height="44" rx="8" class="hub"/><text x="542" y="160">objectives-agent</text><text x="542" y="176" class="muted">sees: the workflow agent</text>
+
+  <rect x="10" y="205" width="700" height="76" rx="8" class="warnbox"/>
+  <text x="24" y="227">B without the role: no user ID → objectives-agent refuses ("require a trusted user ID").</text>
+  <text x="24" y="249">B with the role (our script): the workflow may name the user itself:</text>
+  <text x="24" y="269" class="muted">no header → state filed under the workflow agent · x-ms-user-identity: X → filed under user X</text>
+</svg>
+
+<div class="table-wrap"><table>
+  <tr><th></th><th>A · User token (delegated)</th><th>B · Agent ID (app-only)</th></tr>
+  <tr><td>Badge shown</td><td>The user's</td><td>The workflow agent's own</td></tr>
+  <tr><td>objectives-agent knows the user from</td><td>The token: proven by Entra</td><td>Nothing, or the <code>x-ms-user-identity</code> header: the workflow <em>vouches</em> for the user</td></tr>
+  <tr><td>Who must be trusted</td><td>Entra</td><td>The workflow: it can name any user</td></tr>
+  <tr><td>Can do</td><td>At most what the <em>user</em> may do</td><td>What the <em>agent</em> may do (its roles)</td></tr>
+  <tr><td>Works without a user</td><td>No (batch jobs, schedules fail)</td><td>Yes</td></tr>
+  <tr><td>Setup in Foundry</td><td>A2A connection with <code>UserEntraToken</code> (pass-through) or <code>AgentOnBehalfOfUser</code> (preview)</td><td>Role with <code>UserIdentityImpersonation</code> (no built-in role has it)</td></tr>
+  <tr><td>Choose when</td><td>Downstream access must follow the user's own rights (their files, their mail)</td><td>The agent does the same job for everyone (like ours: pick exam skills)</td></tr>
+</table></div>
+
+<h2>What agent_identity_role.sh does</h2>
+<p>It makes <strong>option B</strong> work. It does <em>not</em> pass user tokens.</p>
+<ol>
+  <li>Creates a custom role <strong>Foundry Agent User Identity Impersonation</strong> with one permission:
+<pre><code>Microsoft.CognitiveServices/accounts/AIServices/agents/endpoints/UserIdentityImpersonation/action</code></pre>
+  In plain words: "this caller may tell a hosted agent which user a request is for."</li>
+  <li>Gives that role to the agent identity of each agent (on the Foundry account).</li>
+</ol>
+<p>After that, the workflow calls with its own badge plus this permission. Without a header, objectives-agent files the work under the workflow agent. To file it per end user, the workflow adds <code>x-ms-user-identity</code> (a later code step).</p>
+
+<div class="card">
+  <p><strong>Why is it called "impersonation" if we don't impersonate anyone?</strong></p>
+  <ul>
+    <li>The name describes the permission's <em>strongest</em> power: with the <code>x-ms-user-identity</code> header, the caller can say "this is for user X", and the agent believes it without proof from Entra. Speaking for any user you choose is impersonation. That's why no built-in role includes it.</li>
+    <li>We want plain <strong>client-to-client</strong>: the workflow calls as itself. But objectives-agent's hosting layer has one rule: <em>no user ID, no request</em>. It can't tell "user forgot their ID" from "this is an app".</li>
+    <li>The permission is the gate past that rule. It means "this caller is trusted to decide whose state this is". Without a header, the answer is "my own" (the session is scoped to the caller).</li>
+    <li>So we hold the impersonation key but only use it to open our own door. Trade-off: the workflow <em>could</em> name a user if its code sent the header, so give this role only to agents that need it.</li>
+  </ul>
+</div>
+
+<h2>What we saw without the role</h2>
+<pre><code># objectives-agent log, called by the workflow in Foundry
+Creating response ...: has_user_id=False has_call_id=True
+RuntimeError: Foundry hosted requests require a trusted user ID and call ID.
+Response ... completed: status=failed output_count=0
+POST /responses 1.1" 200</code></pre>
+<p>Locally and via <code>azd invoke</code> it worked: there <em>you</em> were the caller, so the token had a user. The check is in <code>agent_framework_foundry_hosting/_scope.py</code>.</p>
+
+<div class="note">
+  <p><strong>Not verified yet</strong></p>
+  <ul>
+    <li>That the role fixes an agent → hosted agent call. The docs describe a "middle-tier service", not a calling agent. Test after running the script.</li>
+    <li>Scope: the docs' example uses the <em>account</em>; their text says "project or the specific agent". We use the account.</li>
+  </ul>
+</div>
+
+<div class="exam">
+  <p><strong>Exam gotchas</strong></p>
+  <ul>
+    <li><strong>Delegated</strong> (user's token, on-behalf-of) vs. <strong>app-only</strong> (agent's own identity). Delegated = least privilege per user. App-only = simpler, works without a user, but the agent's rights apply to everyone.</li>
+    <li>Each hosted agent has its <strong>own</strong> Entra agent identity: not the project's managed identity, and it starts with no roles.</li>
+    <li><strong>"May I call?" ≠ "for whom?"</strong> RBAC lets the call in; the user identity decides whose state it is.</li>
+    <li>A permission's name describes its strongest use, not your use: <code>UserIdentityImpersonation</code> is also what lets an app caller in <em>as itself</em>.</li>
+    <li><code>UserIdentityImpersonation</code> is in no built-in role, not even Foundry Owner. Sending <code>x-ms-user-identity</code> without it gives <code>403</code>.</li>
+    <li>Take the user ID from an authenticated identity on the server, never from what a client sends.</li>
+    <li>HTTP 200 from a hosted agent doesn't mean success: check the status and the output.</li>
+    <li>Role assignments can take up to ~10 minutes to take effect.</li>
+  </ul>
+</div>
+<p class="muted">Sources: learn.microsoft.com <a href="https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/hosted-agents">Hosted agents</a>, <a href="https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-identity">Agent identity</a>, <a href="https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/hosted-agent-permissions">Hosted agent permissions</a>, <a href="https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/isolate-sessions-per-user">Isolate sessions per user</a>, <a href="https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-to-agent-authentication">A2A authentication</a>. Checked Dec 2026.</p>
+</main>
+</body>
+</html>

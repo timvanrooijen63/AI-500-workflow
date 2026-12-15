@@ -63,7 +63,7 @@ selection = SkillSelection.model_validate_json(response.text)   # check the cont
   <p><strong>Exam gotchas</strong></p>
   <ul>
     <li>In-process agent = fast and simple, but deployed, scaled and secured together. Remote agent = its own identity, secrets, scaling and versioning, at the cost of latency, network failures and RBAC.</li>
-    <li>Agent-to-agent auth uses <strong>Entra ID + managed identity + RBAC</strong>, not API keys. In Foundry, the workflow's identity needs a role that allows calling the agent (step 6.4: <em>exact role not verified yet</em>).</li>
+    <li>Agent-to-agent auth uses <strong>Entra ID + managed identity + RBAC</strong>, not API keys. In Foundry, the workflow's identity needs a role that allows calling the agent (step 6.4). It also needs to pass a <em>user</em>: see <a href="10-agent-identity.html">10 · Agent identity</a>.</li>
     <li>A JSON schema between agents is an API contract: validate it on the receiving side, and change both sides together.</li>
     <li>Other ways to connect agents: <strong>A2A</strong> (agent card + JSON-RPC, across vendors), an agent exposed as a <strong>tool / MCP server</strong>, or handoff inside one process.</li>
   </ul>

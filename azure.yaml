@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/Azure/azure-dev/main/schemas/v1.0/azure.yaml.json
 # Deploys two independent hosted agents to the existing Foundry project:
 #   objectives-agent (agents/objectives/) and study-material-workflow (this folder).
-# The workflow calls objectives-agent over the network (FoundryAgent, Responses protocol).
+# The workflow calls objectives-agent over the network (A2A protocol).
 # Based on ../hosted-agent/azure.yaml.
 
 infra:
@@ -30,9 +30,26 @@ services:
         language: python
         name: objectives-agent
         project: agents/objectives               # only this folder is uploaded
+        # What the CONTAINER speaks: native A2A v1.0 (A2AAgentServerHost serves /a2a).
         protocols:
-            - protocol: responses
-              version: 2.0.0
+            - protocol: a2a
+              version: 1.0.0
+        # The public endpoint: which doors Foundry opens, and who may knock.
+        # a2a = the agent-to-agent door. Foundry requires responses to stay enabled next to it.
+        # Apply without a new version: azd ai agent endpoint update objectives-agent
+        agentEndpoint:
+            protocols:
+                - responses
+                - a2a
+            authorizationSchemes:
+                - type: Entra
+        # Discovery card other agents read (GET .../a2a/.well-known/agent-card.json).
+        agentCard:
+            description: Picks the AI-500 exam skills that match a study subject.
+            skills:
+                - id: pick-objectives
+                  name: Pick exam objectives
+                  description: Given a subject and a numbered list of exam skills, returns JSON {skill_numbers, reason}.
         uses:
             - ai-project
     study-material-workflow:

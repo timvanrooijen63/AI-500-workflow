@@ -20,3 +20,5 @@ agents/
 README.md
 .env.example
 .gitignore
+# Run by you, not by the agent.
+agent_identity_role.sh
