@@ -1,21 +1,26 @@
-"""Study material workflow: all executors, message types and edges. Objectives is real, the rest are dummies.
+"""Study material workflow: all executors, message types and edges.
+
+Objectives and Summarizer are real, the rest are dummies.
 
 Shows:
 - Executors (classes with an @handler) and edges between them.
-- Multi-agent: the Objectives step calls the SEPARATELY DEPLOYED hosted agent "objectives-agent"
-  over the network (A2AAgent, A2A protocol). This workflow has no LLM code of its own.
+- Multi-agent: Objectives and Summarizer each call a SEPARATELY DEPLOYED hosted agent
+  ("objectives-agent", "summarizer-agent") over the network (A2AAgent, A2A protocol).
+  This workflow has no LLM code of its own.
 - Objectives: code reads the exam skills from exame.md, the remote agent picks the
   relevant ones by NUMBER (JSON), and code validates those numbers.
+- Summarizer: sends the subject + skills to the remote agent and gets a typed Summary back.
 - Sequential steps: Objectives -> Summarizer.
 - Fan-out: the summary goes to the Study page AND the Quiz writer at the same time.
 - Fan-in: the Publisher waits for both branches and gets a list of their results.
 
-Needs FOUNDRY_PROJECT_ENDPOINT in .env and `az login` (the call to objectives-agent uses your
-Azure identity; in Foundry it uses the workflow's own agent identity).
-Optional OBJECTIVES_A2A_URL overrides where objectives-agent lives, e.g. a local copy:
-      OBJECTIVES_A2A_URL=http://localhost:8088/a2a uv run study_material_workflow.py rag The dummy steps just build a string,
-so you can watch how messages flow. The fake 1-second "work" in the two branches shows that they
-run in parallel (total ~1 s, not ~2 s).
+Needs FOUNDRY_PROJECT_ENDPOINT in .env and `az login` (the calls to the agents use your
+Azure identity; in Foundry they use the workflow's own agent identity).
+Optional OBJECTIVES_A2A_URL / SUMMARIZER_A2A_URL override where an agent lives, e.g. a local copy:
+      SUMMARIZER_A2A_URL=http://localhost:8088/a2a uv run study_material_workflow.py rag
+
+The dummy steps just build a string, so you can watch how messages flow. The fake
+1-second "work" in the two branches shows that they run in parallel (total ~1 s, not ~2 s).
 
 Run:  uv run study_material_workflow.py "human-in-the-loop"
       (the subject is optional; without it a default subject is used)
@@ -48,7 +53,9 @@ from common import setting
 load_dotenv()  # FOUNDRY_PROJECT_ENDPOINT from .env; in Foundry from azure.yaml
 START = time.perf_counter()
 
-OBJECTIVES_AGENT = "objectives-agent"  # the `name:` of that service in azure.yaml
+# The `name:` of each agent's service in azure.yaml.
+OBJECTIVES_AGENT = "objectives-agent"
+SUMMARIZER_AGENT = "summarizer-agent"
 
 # One credential for the whole process: az login locally, managed identity in Foundry.
 # It caches tokens, so creating one per run would fetch a new token every time.
@@ -56,7 +63,7 @@ CREDENTIAL = DefaultAzureCredential()
 
 
 class EntraAuth(httpx.Auth):
-    """Puts a fresh Entra token on every request to objectives-agent.
+    """Puts a fresh Entra token on every request to a remote agent.
 
     A2A in Foundry only accepts Entra ID (no keys). The audience is Foundry itself
     (https://ai.azure.com). The credential caches the token and renews it when needed.
@@ -68,14 +75,24 @@ class EntraAuth(httpx.Auth):
         yield request
 
 
-def objectives_url() -> str:
-    """Where objectives-agent's A2A door is: the agent's endpoint, protocol a2a."""
-    if url := os.environ.get("OBJECTIVES_A2A_URL"):  # e.g. a local copy for testing
+def agent_url(name: str, override: str) -> str:
+    """Where an agent's A2A door is: the agent's endpoint, protocol a2a."""
+    if url := os.environ.get(override):  # e.g. a local copy for testing
         return url
     project = setting("FOUNDRY_PROJECT_ENDPOINT")
     # Exactly the URL in Foundry's agent card (.../a2a/agentCard/v1.0): NO ?api-version.
     # With ?api-version=v1 Foundry answers 404.
-    return f"{project}/agents/{OBJECTIVES_AGENT}/endpoint/protocols/a2a"
+    return f"{project}/agents/{name}/endpoint/protocols/a2a"
+
+
+def remote_agent(name: str, override: str) -> A2AAgent:
+    """A local stand-in for a remote agent. We give the URL, not an agent card: Foundry's card
+    lists the platform's own address, and the URL is all the client needs."""
+    return A2AAgent(
+        name=name,
+        url=agent_url(name, override),
+        http_client=httpx.AsyncClient(auth=EntraAuth(), timeout=120),  # Haiku needs a few seconds
+    )
 
 
 def log(step: str, text: str) -> None:
@@ -85,7 +102,7 @@ def log(step: str, text: str) -> None:
     print(f"[{time.perf_counter() - START:4.1f}s] {step:<14} {text}", flush=True)
 
 
-# --- The contract with the remote agent. ------------------------------------------
+# --- The contracts with the remote agents. ----------------------------------------
 class SkillSelection(BaseModel):
     """The JSON objectives-agent answers with. A COPY of the class in agents/objectives/:
 
@@ -95,6 +112,17 @@ class SkillSelection(BaseModel):
 
     skill_numbers: list[int]
     reason: str
+
+
+class Summary(BaseModel):
+    """The JSON summarizer-agent answers with (COPY of the class in agents/summarizer/).
+
+    Also the message the Summarizer sends to both branches, so it is registered below.
+    """
+
+    topic: str
+    key_concepts: list[str]
+    gotchas: list[str]
 
 
 # --- Messages that travel over the edges. -------------------------------------
@@ -110,6 +138,7 @@ class StudyObjectives:
 # can run code). The hosted agent checkpoints after every superstep, so every custom message
 # type must be registered, or the run fails at superstep 2.
 register_checkpoint_type(StudyObjectives)
+register_checkpoint_type(Summary)
 
 
 # --- Step 1: code reads exame.md, the Objectives agent picks, code validates. ---
@@ -176,33 +205,49 @@ class Objectives(Executor):
         await ctx.send_message(StudyObjectives(subject=subject, skills=matches))
 
 
-# --- Step 2: later uses a Summarizer agent (+ Learn MCP) from summarizer_agent.py. ---
+# --- Step 2: calls the remote summarizer agent (Learn MCP comes later). -------
 class Summarizer(Executor):
+    """Translates between the workflow (typed messages) and the agent (text in, JSON out)."""
+
+    def __init__(self, agent: A2AAgent, id: str):
+        super().__init__(id=id)
+        self.agent = agent
+
     @handler
-    async def run(self, objectives: StudyObjectives, ctx: WorkflowContext[str]) -> None:
+    async def run(self, objectives: StudyObjectives, ctx: WorkflowContext[Summary]) -> None:
         # Input type = what Objectives sends (StudyObjectives), or the edge doesn't match.
         log("summarizer", f"summarizing {len(objectives.skills)} skills")
-        await ctx.send_message(f"SUMMARY[{objectives.subject}]")
+        skills = "\n".join(f"- {skill}" for skill in objectives.skills)
+        response = await self.agent.run(f"Subject: {objectives.subject}\n\nExam skills:\n{skills}")
+        if not response.text:
+            problem = f"{SUMMARIZER_AGENT} returned no output over A2A"
+            log("summarizer", problem)
+            raise RuntimeError(problem)
+
+        # Text -> typed object. Wrong or cut-off JSON fails HERE, not two steps later.
+        summary = Summary.model_validate_json(response.text)
+        log("summarizer", f"{len(summary.key_concepts)} concepts, {len(summary.gotchas)} gotchas")
+        await ctx.send_message(summary)
 
 
 # --- Step 3a: branch A, later an agent that writes HTML. ---------------------
 class StudyPage(Executor):
     @handler
-    async def run(self, summary: str, ctx: WorkflowContext[str]) -> None:
+    async def run(self, summary: Summary, ctx: WorkflowContext[str]) -> None:
         log("study_page", "start")
         await asyncio.sleep(1)  # pretend to work, so the overlap is visible
         log("study_page", "done")
-        await ctx.send_message(f"<study page for {summary}>")
+        await ctx.send_message(f"<study page for {summary.topic}: {len(summary.key_concepts)} concepts>")
 
 
 # --- Step 3b + 4b: branch B has two steps. ---------------------------------
 class QuizWriter(Executor):
     @handler
-    async def run(self, summary: str, ctx: WorkflowContext[str]) -> None:
+    async def run(self, summary: Summary, ctx: WorkflowContext[str]) -> None:
         log("quiz_writer", "start")
         await asyncio.sleep(1)
         log("quiz_writer", "done")
-        await ctx.send_message(f"5 questions about {summary}")
+        await ctx.send_message(f"5 questions about {summary.topic}")
 
 
 class QuizRenderer(Executor):
@@ -232,15 +277,8 @@ def build_workflow(request: object = None) -> Workflow:
     """
     # Executor ids show up in logs and traces, so give them readable names.
     # Keep ids and the workflow name STABLE: checkpoints are stored per id.
-    # The remote agent over A2A. We give the URL, not an agent card: Foundry's card lists
-    # the platform's own address, and the URL is all the client needs.
-    remote = A2AAgent(
-        name=OBJECTIVES_AGENT,
-        url=objectives_url(),
-        http_client=httpx.AsyncClient(auth=EntraAuth(), timeout=120),  # Haiku needs a few seconds
-    )
-    objectives = Objectives(remote, id="objectives")
-    summarizer = Summarizer(id="summarizer")
+    objectives = Objectives(remote_agent(OBJECTIVES_AGENT, "OBJECTIVES_A2A_URL"), id="objectives")
+    summarizer = Summarizer(remote_agent(SUMMARIZER_AGENT, "SUMMARIZER_A2A_URL"), id="summarizer")
     study_page = StudyPage(id="study_page")
     quiz_writer = QuizWriter(id="quiz_writer")
     quiz_renderer = QuizRenderer(id="quiz_renderer")

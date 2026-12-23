@@ -11,7 +11,7 @@ You give it a study subject (e.g. `human-in-the-loop`). The workflow then:
 
 1. **Objectives**: reads the exam skills from `exame.md` and asks the separately deployed
    `objectives-agent` (Claude Haiku) to pick the relevant ones. Code validates the result.
-2. **Summarizer**: builds a summary *(dummy for now)*.
+2. **Summarizer**: asks `summarizer-agent` (Claude Haiku) for a structured summary.
 3. **Fan-out**: *Study page* and *Quiz writer* run in parallel *(dummies)*.
 4. **Fan-in**: *Publisher* waits for both and combines the results *(dummy)*.
 
@@ -20,18 +20,19 @@ Objectives ─► Summarizer ─┬─► Study page ─┬─► Publisher
                           └─► Quiz writer ┘
 ```
 
-Two hosted agents are deployed (see `azure.yaml`):
+`azure.yaml` defines three hosted agents:
 
 | Hosted agent | Code | Notes |
 | --- | --- | --- |
-| `objectives-agent` | `agents/objectives/` | The only one with the Claude key |
-| `study-material-workflow` | this folder (`hosted_workflow.py`) | Calls `objectives-agent` over the network; no LLM code of its own |
+| `objectives-agent` | `agents/objectives/` | Has its own copy of the Claude key |
+| `summarizer-agent` | `agents/summarizer/` | Has its own copy of the Claude key |
+| `study-material-workflow` | this folder (`hosted_workflow.py`) | Calls both agents over the network; no LLM code of its own |
 
 ## Requirements
 
 - Python 3.13 and [uv](https://docs.astral.sh/uv/)
 - An existing Azure AI Foundry project, and `az login`
-- An Anthropic API key (for `objectives-agent`)
+- An Anthropic API key (for `objectives-agent` and `summarizer-agent`)
 - Azure Developer CLI (`azd`) or the Foundry Toolkit in VS Code, to deploy
 
 ## Setup
@@ -46,7 +47,8 @@ az login
 
 ```bash
 # The workflow once, from the command line (subject is optional)
-uv run study_material_workflow.py "human-in-the-loop"
+# To use a local summarizer instead of the deployed one, start it in a second terminal: uv run agents/summarizer/summarizer_agent.py
+SUMMARIZER_A2A_URL=http://localhost:8088/a2a uv run study_material_workflow.py "human-in-the-loop"
 
 # The workflow as a hosted agent on http://localhost:8088
 uv run hosted_workflow.py
@@ -57,7 +59,7 @@ curl -s localhost:8088/responses -H 'Content-Type: application/json' \
 uv run agents/objectives/objectives_agent.py
 ```
 
-The workflow calls the **deployed** `objectives-agent`, so deploy that first (or run its steps
+The workflow calls the **deployed** agents unless you override their URL, so deploy those first (or run its steps
 against your own Foundry project).
 
 ## Deploy
@@ -69,6 +71,7 @@ After changing dependencies, regenerate what Foundry installs:
 ```bash
 uv export --no-hashes --no-dev --no-emit-project -o requirements.txt
 cp requirements.txt agents/objectives/requirements.txt
+cp requirements.txt agents/summarizer/requirements.txt
 ```
 
 ## Study notes
@@ -84,7 +87,8 @@ The design and open questions are in [`docs/design.html`](docs/design.html).
 | `study_material_workflow.py` | The whole workflow: executors, message types, edges |
 | `hosted_workflow.py` | Serves the workflow as a Foundry hosted agent |
 | `agents/objectives/` | Self-contained objectives agent, deployed on its own |
+| `agents/summarizer/` | Self-contained summarizer agent; deployed on its own |
 | `common.py` | `setting()` helper for reading environment variables |
 | `exame.md` | AI-500 study guide; input for the workflow |
-| `azure.yaml` | azd config for both hosted agents |
+| `azure.yaml` | azd config for all three hosted agents |
 | `docs/` | Study explainers (HTML) |

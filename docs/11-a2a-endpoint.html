@@ -10,102 +10,213 @@
 <main>
 <nav><a href="index.html">← Workflows</a></nav>
 <h1>11 · A2A: how agents talk to agents</h1>
-<p class="lead"><strong>A2A (Agent2Agent)</strong> is an open protocol for one agent to call another, across vendors and frameworks. Think of it as a shared phone system: every agent publishes a business card (what it can do), and others call it with a standard message format. Our workflow calls objectives-agent this way.</p>
+<p class="lead"><strong>A2A (Agent2Agent)</strong> is an open protocol that lets one agent call another, whatever vendor or framework each one uses. It answers two questions: <em>how do I find an agent and send it work?</em> and <em>how do I get the answer back?</em> Our workflow uses it to call objectives-agent.</p>
 
-<h2>The idea in four parts</h2>
+<h2>The four building blocks</h2>
 <ul>
-  <li><strong>Agent card</strong>: a JSON "business card" at a well-known URL: name, description, skills, and where and how to call it. Callers read it to discover the agent.</li>
-  <li><strong>JSON-RPC over HTTPS</strong>: the caller sends a method like <code>SendMessage</code> with a message made of <em>parts</em> (text, data, files).</li>
-  <li><strong>Message or task</strong>: the agent answers with a single <strong>message</strong> (quick reply, what we do) or creates a <strong>task</strong> with a state (<code>working</code>, <code>input-required</code>, <code>completed</code>) for long-running work you can poll, stream or cancel.</li>
-  <li><strong>Opaque agents</strong>: the caller doesn't see the other agent's tools, memory or model. It only sees the card and the answers.</li>
+  <li><strong>Agent card</strong>: a JSON "business card": name, skills, URL, and <em>capabilities</em> (can it stream? can it call you back?). Callers read the card first.</li>
+  <li><strong>JSON-RPC over HTTPS</strong>: every call is a POST with a <code>method</code> (<code>SendMessage</code>, <code>GetTask</code>, …) and <code>params</code>.</li>
+  <li><strong>Message</strong>: one unit of conversation, made of <em>parts</em> (text, data, file). Both questions and answers are messages.</li>
+  <li><strong>Task</strong>: a piece of work with an <strong>id</strong> and a <strong>state</strong>. The id is what you use to come back later.</li>
 </ul>
+<p>The agent stays <strong>opaque</strong>: you never see its tools, memory or model. You only see the card, the messages and the tasks.</p>
 
-<h2>Who does what, end to end</h2>
-<svg viewBox="0 0 720 400" role="img" aria-label="Caller side: the Objectives executor calls A2AAgent.run, EntraAuth adds a token, and a JSON-RPC SendMessage goes to the Foundry endpoint. Foundry checks Entra and forwards to the container's /a2a route. In the container: platform middleware stores call and user IDs, the a2a-sdk JSON-RPC dispatcher maps SendMessage to DefaultRequestHandler, which builds a RequestContext and calls our ObjectivesExecutor.execute, which runs the agent and puts one reply message on the event queue.">
+<h2>Principle 1: the receiver decides: message or task</h2>
+<p>You send a message. The agent answers in one of two ways:</p>
+<div class="table-wrap"><table>
+  <tr><th></th><th>Reply with a <strong>Message</strong></th><th>Reply with a <strong>Task</strong></th></tr>
+  <tr><td>Means</td><td>"Here is your answer." Done.</td><td>"I'm on it. Here is a ticket (task id)."</td></tr>
+  <tr><td>Has an id to come back with</td><td>No: nothing to poll, nothing to cancel</td><td>Yes: poll, stream, get called back, cancel</td></tr>
+  <tr><td>Fits</td><td>Quick, stateless work (ours: pick exam skills)</td><td>Long work, progress updates, asking the user something mid-way</td></tr>
+</table></div>
+<p>So the async options below only exist when the agent creates a <strong>task</strong>. Our <code>ObjectivesExecutor</code> puts a single Message on its event queue, so every call to it is a simple wait-for-the-answer call.</p>
+
+<h2>Principle 2: four ways to get the answer</h2>
+<p>Think of ordering at a shop. You can <strong>wait at the counter</strong> (sync), <strong>take a ticket and check back</strong> (poll), <strong>watch the kitchen screen</strong> (stream), or <strong>leave your number so they call you</strong> (push).</p>
+<svg viewBox="0 0 720 465" role="img" aria-label="Four sequence diagrams. 1 Sync: caller sends SendMessage and waits with the connection open; the result comes back in the same response. 2 Poll: SendMessage with returnImmediately returns a task id in state working; the caller repeats GetTask until the state is completed. 3 Stream: SendStreamingMessage keeps one connection open and the agent sends events: task submitted, working, artifact, completed. 4 Push: SendMessage with a webhook URL returns a working task; the connection closes; later the agent POSTs to the caller's webhook, and the caller fetches the result with GetTask.">
   <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="arrow"/></marker></defs>
-  <rect x="10" y="10" width="220" height="380" rx="10" class="box"/>
-  <text x="22" y="32" class="title">Caller: workflow</text>
-  <rect x="22" y="48" width="196" height="40" rx="6" class="hub"/><text x="32" y="73">Objectives executor</text>
-  <rect x="22" y="104" width="196" height="40" rx="6" class="hub"/><text x="32" y="129">A2AAgent.run(prompt)</text>
-  <rect x="22" y="160" width="196" height="40" rx="6" class="hub"/><text x="32" y="185">EntraAuth: + token</text>
-  <path d="M120 88 V102 M120 144 V158" class="line" marker-end="url(#a)"/>
-  <text x="22" y="226" class="muted">POST …/protocols/a2a</text>
-  <text x="22" y="242" class="muted">{"method":"SendMessage",</text>
-  <text x="22" y="258" class="muted"> "params":{"message":…}}</text>
-  <line x1="218" y1="180" x2="256" y2="180" class="line" marker-end="url(#a)"/>
 
-  <rect x="258" y="140" width="110" height="80" rx="8" class="warnbox"/>
-  <text x="268" y="162" class="title">Foundry</text><text x="268" y="180" class="muted">checks Entra,</text><text x="268" y="196" class="muted">adds call ID,</text><text x="268" y="212" class="muted">forwards</text>
-  <line x1="368" y1="180" x2="396" y2="180" class="line" marker-end="url(#a)"/>
+  <!-- 1 Sync -->
+  <rect x="10" y="10" width="345" height="215" rx="10" class="box"/>
+  <text x="22" y="32" class="title">1 · Sync: wait at the counter</text>
+  <text x="33" y="58" class="muted">caller</text><text x="316" y="58" class="muted">agent</text>
+  <line x1="55" y1="66" x2="55" y2="200" class="dash"/><line x1="335" y1="66" x2="335" y2="200" class="dash"/>
+  <text x="67" y="82">SendMessage</text>
+  <line x1="55" y1="88" x2="333" y2="88" class="line" marker-end="url(#a)"/>
+  <rect x="327" y="96" width="16" height="72" rx="3" class="hub"/>
+  <text x="65" y="128" class="muted">waiting… HTTP stays open</text>
+  <text x="67" y="179">result: Message or Task</text>
+  <line x1="335" y1="185" x2="57" y2="185" class="line" marker-end="url(#a)"/>
+  <text x="22" y="216" class="muted">one request, one response</text>
 
-  <rect x="398" y="10" width="312" height="380" rx="10" class="box"/>
-  <text x="410" y="32" class="title">Receiver: objectives-agent container</text>
-  <rect x="410" y="44" width="288" height="44" rx="6" class="hub"/><text x="420" y="63">1 · POST /a2a → platform middleware</text><text x="420" y="80" class="muted">stores call ID + user ID (azure-ai-agentserver-a2a)</text>
-  <rect x="410" y="100" width="288" height="44" rx="6" class="hub"/><text x="420" y="119">2 · JSON-RPC dispatcher</text><text x="420" y="136" class="muted">"SendMessage" → handler.on_message_send (a2a-sdk)</text>
-  <rect x="410" y="156" width="288" height="44" rx="6" class="hub"/><text x="420" y="175">3 · DefaultRequestHandler</text><text x="420" y="192" class="muted">builds RequestContext, task store (a2a-sdk)</text>
-  <rect x="410" y="212" width="288" height="44" rx="6" class="warnbox"/><text x="420" y="231" class="title">4 · ObjectivesExecutor.execute</text><text x="420" y="248" class="muted">OUR code: the only part we wrote</text>
-  <rect x="410" y="268" width="288" height="44" rx="6" class="hub"/><text x="420" y="287">5 · create_agent().run(text)</text><text x="420" y="304" class="muted">Agent Framework → Claude Haiku → JSON</text>
-  <rect x="410" y="324" width="288" height="44" rx="6" class="hub"/><text x="420" y="343">6 · event_queue.enqueue_event(msg)</text><text x="420" y="360" class="muted">reply goes back as the JSON-RPC result</text>
-  <path d="M554 88 V98 M554 144 V154 M554 200 V210 M554 256 V266 M554 312 V322" class="line" marker-end="url(#a)"/>
+  <!-- 2 Poll -->
+  <rect x="365" y="10" width="345" height="215" rx="10" class="box"/>
+  <text x="377" y="32" class="title">2 · Poll: take a ticket, check back</text>
+  <text x="388" y="58" class="muted">caller</text><text x="671" y="58" class="muted">agent</text>
+  <line x1="410" y1="66" x2="410" y2="210" class="dash"/><line x1="690" y1="66" x2="690" y2="210" class="dash"/>
+  <text x="422" y="77">SendMessage (returnImmediately)</text>
+  <line x1="410" y1="82" x2="688" y2="82" class="line" marker-end="url(#a)"/>
+  <text x="422" y="101">Task 42 · working</text>
+  <line x1="690" y1="106" x2="412" y2="106" class="line" marker-end="url(#a)"/>
+  <text x="422" y="125">GetTask 42</text>
+  <line x1="410" y1="130" x2="688" y2="130" class="line" marker-end="url(#a)"/>
+  <text x="422" y="149">working</text>
+  <line x1="690" y1="154" x2="412" y2="154" class="line" marker-end="url(#a)"/>
+  <text x="422" y="173">GetTask 42</text>
+  <line x1="410" y1="178" x2="688" y2="178" class="line" marker-end="url(#a)"/>
+  <text x="422" y="197">completed + result</text>
+  <line x1="690" y1="202" x2="412" y2="202" class="line" marker-end="url(#a)"/>
+
+  <!-- 3 Stream -->
+  <rect x="10" y="240" width="345" height="215" rx="10" class="box"/>
+  <text x="22" y="262" class="title">3 · Stream: watch the kitchen screen</text>
+  <text x="33" y="288" class="muted">caller</text><text x="316" y="288" class="muted">agent</text>
+  <line x1="55" y1="296" x2="55" y2="440" class="dash"/><line x1="335" y1="296" x2="335" y2="440" class="dash"/>
+  <text x="67" y="308">SendStreamingMessage</text>
+  <line x1="55" y1="314" x2="333" y2="314" class="line" marker-end="url(#a)"/>
+  <text x="67" y="334">event: Task 42 · submitted</text>
+  <line x1="335" y1="340" x2="57" y2="340" class="line" marker-end="url(#a)"/>
+  <text x="67" y="360">event: status · working</text>
+  <line x1="335" y1="366" x2="57" y2="366" class="line" marker-end="url(#a)"/>
+  <text x="67" y="386">event: artifact (part of answer)</text>
+  <line x1="335" y1="392" x2="57" y2="392" class="line" marker-end="url(#a)"/>
+  <text x="67" y="412">event: completed → stream closes</text>
+  <line x1="335" y1="418" x2="57" y2="418" class="line" marker-end="url(#a)"/>
+  <text x="22" y="446" class="muted">one open connection, many events (SSE)</text>
+
+  <!-- 4 Push -->
+  <rect x="365" y="240" width="345" height="215" rx="10" class="box"/>
+  <text x="377" y="262" class="title">4 · Push: they call you back</text>
+  <text x="388" y="288" class="muted">caller</text><text x="671" y="288" class="muted">agent</text>
+  <line x1="410" y1="296" x2="410" y2="440" class="dash"/><line x1="690" y1="296" x2="690" y2="440" class="dash"/>
+  <text x="422" y="308">SendMessage + webhook URL</text>
+  <line x1="410" y1="314" x2="688" y2="314" class="line" marker-end="url(#a)"/>
+  <text x="422" y="334">Task 42 · working</text>
+  <line x1="690" y1="340" x2="412" y2="340" class="line" marker-end="url(#a)"/>
+  <text x="422" y="370" class="muted">connection closed, caller is free</text>
+  <text x="422" y="398">POST to webhook: 42 done</text>
+  <line x1="690" y1="404" x2="412" y2="404" class="line" marker-end="url(#a)"/>
+  <text x="422" y="424">GetTask 42 → result</text>
+  <line x1="410" y1="430" x2="688" y2="430" class="line" marker-end="url(#a)"/>
 </svg>
 
-<h2>The code we wrote (receiver)</h2>
-<p>Steps 1–3 and 6 are library code. We write one <strong>executor</strong> (step 4) and the <strong>card</strong>:</p>
-<pre><code>class ObjectivesExecutor(AgentExecutor):          # a2a-sdk interface
+<div class="table-wrap"><table>
+  <tr><th></th><th>JSON-RPC method(s)</th><th>Card must say</th><th>Use when</th></tr>
+  <tr><td><strong>1 · Sync</strong></td><td><code>SendMessage</code> (blocking is the default)</td><td>nothing</td><td>Answer in seconds (ours)</td></tr>
+  <tr><td><strong>2 · Poll</strong></td><td><code>SendMessage</code> + <code>returnImmediately</code>, then <code>GetTask</code></td><td>nothing</td><td>Long work; caller can't hold a connection open</td></tr>
+  <tr><td><strong>3 · Stream</strong></td><td><code>SendStreamingMessage</code>; reconnect with <code>SubscribeToTask</code></td><td><code>streaming</code></td><td>Show progress or partial answers live</td></tr>
+  <tr><td><strong>4 · Push</strong></td><td><code>SendMessage</code> + push config (webhook URL)</td><td><code>pushNotifications</code></td><td>Very long work (minutes, hours, waiting for a human)</td></tr>
+</table></div>
+<p class="muted">Verified in <code>a2a-sdk</code> 1.4.1: the server refuses <code>SubscribeToTask</code> and push config unless the card's capability flag is on.</p>
+
+<h2>Principle 3: sync is really "wait until done <em>or stuck</em>"</h2>
+<p>A blocking <code>SendMessage</code> doesn't always wait for <code>completed</code>. It returns as soon as the task reaches a state where the agent can't go on alone:</p>
+<svg viewBox="0 0 720 185" role="img" aria-label="Task states: submitted goes to working. Working ends in a terminal state: completed, or failed, canceled or rejected. Working can also be interrupted: input-required, which goes back to working after a new message, or auth-required.">
+  <defs><marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="arrow"/></marker></defs>
+  <rect x="10" y="50" width="120" height="40" rx="8" class="box"/><text x="36" y="75">submitted</text>
+  <line x1="130" y1="70" x2="168" y2="70" class="line" marker-end="url(#b)"/>
+  <rect x="170" y="50" width="130" height="40" rx="8" class="hub"/><text x="206" y="75">working</text>
+  <rect x="380" y="10" width="170" height="36" rx="8" class="hub"/><text x="430" y="33">completed</text>
+  <rect x="380" y="64" width="170" height="36" rx="8" class="box"/><text x="390" y="87">failed · canceled · rejected</text>
+  <path d="M300 62 L378 30" class="line" marker-end="url(#b)"/>
+  <path d="M300 74 L378 82" class="line" marker-end="url(#b)"/>
+  <rect x="170" y="135" width="130" height="36" rx="8" class="warnbox"/><text x="186" y="158">input-required</text>
+  <path d="M215 90 V133" class="line" marker-end="url(#b)"/>
+  <path d="M255 135 V92" class="line" marker-end="url(#b)"/>
+  <text x="262" y="118" class="muted">new message</text>
+  <rect x="380" y="135" width="170" height="36" rx="8" class="warnbox"/><text x="420" y="158">auth-required</text>
+  <path d="M300 84 L378 148" class="line" marker-end="url(#b)"/>
+  <text x="565" y="33" class="muted">terminal: task is final</text>
+  <text x="565" y="87" class="muted">terminal</text>
+  <text x="565" y="158" class="muted">interrupted: caller must act</text>
+</svg>
+<ul>
+  <li><strong>Terminal</strong> (<code>completed</code>, <code>failed</code>, <code>canceled</code>, <code>rejected</code>): the call returns the final task.</li>
+  <li><strong><code>input-required</code></strong>: the agent asks a question and stops. You answer by sending a <em>new message</em> with the same task id (and context id); the task goes back to <code>working</code>.</li>
+  <li><strong><code>auth-required</code></strong>: the call returns early, but the agent keeps running in the background until the authorization arrives another way.</li>
+</ul>
+<p>With <code>returnImmediately</code> the call returns after the <em>first</em> task or message event. If the agent's first event is already the final Message (like ours), there is nothing to return early: you still wait for the whole answer.</p>
+
+<h2>Principle 4: Python <code>await</code> ≠ protocol async</h2>
+<p><code>await remote.run(prompt)</code> is async in <strong>Python</strong>: the event loop can run other branches meanwhile. But on the <strong>wire</strong> it's still pattern 1: one HTTP request, held open until the answer comes. That's why our caller sets <code>timeout=120</code> on the HTTP client. httpx's default is 5 seconds, often too short for an LLM.</p>
+
+<h2>What it looks like on the wire (sync, our call)</h2>
+<pre><code>POST …/endpoint/protocols/a2a                  ← URL from the agent card, exactly
+{"jsonrpc": "2.0", "id": 1, "method": "SendMessage",
+ "params": {"message": {"messageId": "u1", "role": "ROLE_USER",
+                        "parts": [{"text": "Pick the skills for …"}]}}}
+
+← 200 OK, same connection
+{"jsonrpc": "2.0", "id": 1,
+ "result": {"message": {"messageId": "m1", "role": "ROLE_AGENT",
+                        "parts": [{"text": "{\"skills\": [3, 7]}"}]}}}</code></pre>
+<p>Had the agent made a task, <code>result</code> would be <code>{"task": {"id": "42", "status": {"state": "TASK_STATE_WORKING"}, …}}</code> and you'd continue with pattern 2, 3 or 4. (Shapes printed from <code>a2a-sdk</code> 1.4.1 types.)</p>
+
+<h2>Our code</h2>
+<p><strong>Receiver</strong> (<code>agents/objectives/objectives_agent.py</code>). The A2A host, JSON-RPC routing and task store are library code. We write the card and one executor:</p>
+<pre><code>class ObjectivesExecutor(AgentExecutor):           # a2a-sdk interface
     async def execute(self, context, event_queue):
-        text = context.get_user_input()           # text parts of the incoming message
-        response = await create_agent().run(text) # our Agent Framework agent
-        await event_queue.enqueue_event(
-            new_text_message(response.text, context_id=context.context_id))  # one reply
+        response = await create_agent().run(context.get_user_input())
+        await event_queue.enqueue_event(            # ONE Message = "here is your answer"
+            new_text_message(response.text, context_id=context.context_id))
 
+CARD = AgentCard(..., capabilities=AgentCapabilities())  # no streaming, no push
 A2AAgentServerHost(agent_card=CARD, agent_executor=ObjectivesExecutor()).run()</code></pre>
-<p class="muted">Note: "executor" here is A2A's word (the code that answers a message). It is not a workflow executor.</p>
+<p class="muted">"Executor" here is A2A's word for the code that answers a message, not a workflow executor.</p>
 
-<h2>The code we wrote (caller)</h2>
-<pre><code>remote = A2AAgent(name="objectives-agent", url=objectives_url(),
-                  http_client=httpx.AsyncClient(auth=EntraAuth()))
-response = await remote.run(prompt)   # same interface as a local Agent</code></pre>
+<p><strong>Caller</strong> (<code>study_material_workflow.py</code>). <code>A2AAgent</code> looks like a local agent; the arguments pick the pattern:</p>
+<pre><code>remote = A2AAgent(name="objectives-agent", url=agent_url("objectives-agent", "OBJECTIVES_A2A_URL"),
+                  http_client=httpx.AsyncClient(auth=EntraAuth(), timeout=120))
+response = await remote.run(prompt)        # pattern 1: what we use</code></pre>
+<div class="table-wrap"><table>
+  <tr><th>You call</th><th>On the wire</th></tr>
+  <tr><td><code>run(prompt)</code></td><td>Blocking <code>SendMessage</code>; waits until the task is final</td></tr>
+  <tr><td><code>run(prompt, stream=True)</code></td><td><code>SendStreamingMessage</code> (SSE); yields updates</td></tr>
+  <tr><td><code>run(prompt, background=True)</code></td><td><code>SendMessage</code> with <code>returnImmediately</code>; a running task comes back as a <strong>continuation token</strong></td></tr>
+  <tr><td><code>run(continuation_token=t)</code></td><td><code>SubscribeToTask</code>: picks up a running task again (needs streaming on the card)</td></tr>
+</table></div>
+<p class="muted">Read from <code>agent_framework_a2a/_agent.py</code> (1.0.0b261112). Note: the framework resumes by subscribing, not by <code>GetTask</code> polling.</p>
 
 <h2>A2A in Foundry: the door and the language</h2>
 <div class="table-wrap"><table>
   <tr><th></th><th>Endpoint (the door)</th><th>Container (the language)</th></tr>
   <tr><td>What</td><td>Which protocols Foundry exposes, and who may call (Entra)</td><td>Which protocol your server actually speaks</td></tr>
   <tr><td>Where</td><td><code>agentEndpoint:</code> in <code>azure.yaml</code></td><td><code>protocols: a2a 1.0.0</code> in <code>azure.yaml</code> + <code>A2AAgentServerHost</code> in Python</td></tr>
-  <tr><td>Applied by</td><td><code>azd ai agent endpoint update</code> (no new version), or a deploy</td><td>A deploy</td></tr>
+  <tr><td>Applied by</td><td><code>azd ai agent endpoint update</code> or a deploy</td><td>A deploy</td></tr>
 </table></div>
-<p>We learned this the hard way: with only the door open, Foundry answered <code>-32099: The requested A2A operation is not supported for this hosted-agent target</code>. Foundry does <strong>not</strong> translate A2A into Responses; the container must speak A2A itself ("native passthrough", preview). Platform config like the door lives in <code>azure.yaml</code>: that <em>is</em> code (infrastructure as code), just not Python.</p>
+<p>With only the door open, Foundry answered <code>-32099: The requested A2A operation is not supported for this hosted-agent target</code>. Foundry does <strong>not</strong> translate A2A into Responses; the container must speak A2A itself ("native passthrough", preview).</p>
 
 <h2>A2A vs Responses for agent-to-agent</h2>
 <div class="table-wrap"><table>
   <tr><th></th><th>Responses endpoint</th><th>A2A endpoint</th></tr>
   <tr><td>Made for</td><td>People and apps chatting with an agent</td><td>Agents calling agents</td></tr>
-  <tr><td>Caller without a user (agent identity)</td><td>Refused by the Responses host: "require a trusted user ID" (<a href="10-agent-identity.html">page 10</a>)</td><td>Accepted if the platform call ID is present (task store: user ID <em>or</em> call ID)</td></tr>
-  <tr><td>Discovery</td><td>None: you must know the agent</td><td>Agent card with skills</td></tr>
-  <tr><td>Interop</td><td>OpenAI-style API</td><td>Open standard, any vendor or framework</td></tr>
+  <tr><td>Caller without a user (agent identity)</td><td>Refused: "require a trusted user ID" (<a href="10-agent-identity.html">page 10</a>)</td><td>Accepted if the platform call ID is present</td></tr>
+  <tr><td>Discovery</td><td>None: you must know the agent</td><td>Agent card with skills and capabilities</td></tr>
 </table></div>
 
 <div class="note">
   <p><strong>Not verified yet</strong></p>
   <ul>
-    <li>The full hosted run (workflow → objectives-agent over A2A in Foundry). Tested locally end to end; the hosted storage check is read from source, not tested.</li>
+    <li>The full hosted run (workflow → objectives-agent over A2A in Foundry). Tested locally end to end.</li>
+    <li>Whether Foundry's A2A endpoint passes through streaming (SSE) and push notifications. Only sync <code>SendMessage</code> is tested.</li>
     <li>Whether the caller needs <strong>Foundry Agent Consumer</strong> on the project. The docs say so; we assign it to be safe.</li>
-    <li>After <code>endpoint update</code>, <code>Isolation</code> changed from <code>Entra</code> to <code>(not specified)</code>. Effect unknown.</li>
   </ul>
 </div>
 
 <div class="exam">
   <p><strong>Exam gotchas</strong></p>
   <ul>
+    <li><strong>Message vs task</strong>: a Message is a final answer with no id; only a Task can be polled, streamed, pushed or canceled.</li>
+    <li><strong>Four ways to get the result</strong>: sync wait, poll (<code>GetTask</code>), stream (SSE), push (webhook). Streaming and push must be declared in the <strong>agent card capabilities</strong>.</li>
+    <li><strong>Push for very long work</strong> (hours, a human in the loop): the caller doesn't keep a connection or loop open. Secure the webhook: the agent must authenticate to it.</li>
+    <li><strong><code>input-required</code></strong> is how an agent asks a follow-up question. Reply with a new message on the same task.</li>
     <li><strong>A2A vs MCP</strong>: MCP connects an agent to <em>tools and data</em>; A2A connects an agent to <em>another agent</em> (opaque, with its own reasoning).</li>
-    <li>The <strong>agent card</strong> is how agents discover each other's skills. In Foundry it's served at a <em>versioned</em> URL (<code>…/a2a/agentCard/v1.0</code>), not only the well-known one.</li>
-    <li><strong>Message vs task</strong>: quick answers use a message; long-running or human-in-the-loop work uses a task with states.</li>
-    <li>In Foundry, A2A always needs <strong>Entra ID</strong>: no keys, no anonymous card. The caller needs an endpoint role (Foundry Agent Consumer / Foundry User).</li>
-    <li><strong>Use the URL from the agent card, exactly.</strong> Foundry's card says <code>…/endpoint/protocols/a2a</code>. We added <code>?api-version=v1</code> (like the Responses URL) and got <code>404</code>. Also: <code>azd ai agent invoke --protocol a2a</code> returned <code>-32099</code> while a direct <code>SendMessage</code> to the card URL worked (Dec 2026).</li>
+    <li>In Foundry, A2A needs <strong>Entra ID</strong>: no keys, no anonymous card. The card lives at a versioned URL (<code>…/a2a/agentCard/v1.0</code>).</li>
+    <li><strong>Use the URL from the card, exactly.</strong> Adding <code>?api-version=v1</code> gave a <code>404</code>.</li>
     <li><strong>Endpoint protocols ≠ container protocols.</strong> Opening <code>a2a</code> on the endpoint doesn't make your agent speak A2A.</li>
-    <li>Auth options for A2A connections: app-only (the calling agent's identity) or user context (<code>UserEntraToken</code>, <code>AgentOnBehalfOfUser</code> preview).</li>
   </ul>
 </div>
-<p class="muted">Sources: learn.microsoft.com <a href="https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/azure-yaml-reference">azure.yaml reference</a>, <a href="https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/enable-agent-to-agent-endpoint">Enable incoming A2A</a>, <a href="https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-to-agent-authentication">A2A authentication</a>; installed source of <code>azure-ai-agentserver-a2a</code> 1.0.0b1 (<code>_host.py</code>, <code>_foundry_task_store.py</code>) and <code>a2a-sdk</code> 1.4.1 (<code>jsonrpc_dispatcher.py</code>, <code>default_request_handler.py</code>). Checked Dec 2026.</p>
+<p class="muted">Sources: installed source of <code>a2a-sdk</code> 1.4.1 (<code>default_request_handler.py</code>, <code>result_aggregator.py</code>, <code>jsonrpc_dispatcher.py</code>), <code>agent-framework-a2a</code> 1.0.0b261112 (<code>_agent.py</code>), <code>azure-ai-agentserver-a2a</code> 1.0.0b1; learn.microsoft.com <a href="https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/enable-agent-to-agent-endpoint">Enable incoming A2A</a>, <a href="https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-to-agent-authentication">A2A authentication</a>, <a href="https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/azure-yaml-reference">azure.yaml reference</a>. Checked Dec 2026.</p>
 </main>
 </body>
 </html>

@@ -41,24 +41,41 @@
 <p>Analogy: free text is a phone call ("so, uh, the key points are…"). Structured output is a filled-in form, and every station downstream knows where to find each field.</p>
 
 <h2>Shape for our project</h2>
-<pre><code>class Summary(BaseModel):
+<pre><code># agents/summarizer/summarizer_agent.py (built)
+class Summary(BaseModel):
     topic: str
-    exam_objective: str
     key_concepts: list[str]
     gotchas: list[str]
-    sources: list[str]
+    # sources: comes with the MCP step; without search, Claude would invent links
+
+# proposed, not built yet
 
 class QuizQuestion(BaseModel):
     question: str
     options: list[str]      # 4 options
     correct_index: int
     explanation: str</code></pre>
-<p class="muted">Verified: auto-wrapping (<code>_maybe_wrap_agent</code>), the AgentExecutor handlers and <code>AgentExecutorResponse</code> fields (<code>_agent_executor.py</code>), and <code>AgentResponse.value</code> parsing a Pydantic <code>response_format</code> (<code>_types.py</code>), all in core 1.26.0. The Anthropic client maps <code>response_format</code> to Anthropic's <code>output_config.format</code> (<code>agent_framework_anthropic/_chat_client.py</code>). The models above are our proposed design.</p>
+<p class="muted">Verified: auto-wrapping (<code>_maybe_wrap_agent</code>), the AgentExecutor handlers and <code>AgentExecutorResponse</code> fields (<code>_agent_executor.py</code>), and <code>AgentResponse.value</code> parsing a Pydantic <code>response_format</code> (<code>_types.py</code>), all in core 1.26.0. The Anthropic client maps <code>response_format</code> to Anthropic's <code>output_config.format</code> (<code>agent_framework_anthropic/_chat_client.py</code>). </p>
+
+<h2>Lesson: structured output can still be cut off</h2>
+<p>The schema controls the <em>shape</em> of the answer. <code>max_tokens</code> controls how <em>long</em> it may get, and it wins: at the limit, Claude stops in the middle of the JSON.</p>
+<svg viewBox="0 0 720 130" role="img" aria-label="With enough tokens the JSON is complete, finish reason stop, and value is a Summary. With too few tokens the JSON is cut off, finish reason length, and value raises a ValidationError.">
+  <rect x="20" y="12" width="330" height="44" rx="8" class="hub"/><text x="34" y="39">{"topic": "RAG", …, "gotchas": ["x"]}</text>
+  <line x1="350" y1="34" x2="408" y2="34" class="line" marker-end="url(#a)"/>
+  <rect x="410" y="12" width="290" height="44" rx="8" class="box"/><text x="424" y="39">finish_reason: stop → Summary</text>
+  <rect x="20" y="74" width="330" height="44" rx="8" class="warnbox"/><text x="34" y="101">{"topic": "RAG", "key_concepts": ["Chunk</text>
+  <line x1="350" y1="96" x2="408" y2="96" class="line" marker-end="url(#a)"/>
+  <rect x="410" y="74" width="290" height="44" rx="8" class="warnbox"/><text x="424" y="101">finish_reason: length → ValidationError</text>
+</svg>
+<p>Agent Framework's Anthropic client defaults to 1024 output tokens, so the summarizer sets its own ceiling:</p>
+<pre><code>default_options={"response_format": Summary, "max_tokens": 4096}</code></pre>
+<p class="muted">Verified: the default is <code>ANTHROPIC_DEFAULT_MAX_TOKENS</code> in <code>_chat_client.py</code>. Both outcomes were tested with a fake Anthropic endpoint, not with a real Claude answer.</p>
 
 <div class="exam">
   <p><strong>Exam gotchas</strong></p>
   <ul>
     <li>Structured output between agents is a reliability tool: it gives you predictable context injection for the next agent and catches errors early (a <code>ValidationError</code> instead of silently bad text).</li>
+    <li>A schema does not protect you from truncation. Check <code>finish_reason</code> (<code>length</code> = cut off) and set <code>max_tokens</code> to fit the output.</li>
     <li>Let the LLM produce <em>content</em> and code produce <em>format</em>: JSON in, a fixed HTML template out. It's cheaper and always valid.</li>
     <li><code>full_conversation</code> grows with every agent in a chain, and that costs tokens. Passing only a compact summary is <strong>context compaction</strong>, an exam topic.</li>
   </ul>

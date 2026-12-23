@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/Azure/azure-dev/main/schemas/v1.0/azure.yaml.json
-# Deploys two independent hosted agents to the existing Foundry project:
-#   objectives-agent (agents/objectives/) and study-material-workflow (this folder).
-# The workflow calls objectives-agent over the network (A2A protocol).
+# Deploys three independent hosted agents to the existing Foundry project: objectives-agent
+#   (agents/objectives/), summarizer-agent (agents/summarizer/) and study-material-workflow (this folder).
+# The workflow calls the other two over the network (A2A protocol).
 # Based on ../hosted-agent/azure.yaml.
 
 infra:
@@ -11,7 +11,7 @@ services:
     ai-project:
         endpoint: ${FOUNDRY_PROJECT_ENDPOINT}   # existing project, nothing new is created
         host: azure.ai.project
-    # Independent agent: its own folder, its own identity, the only one with the Claude key.
+    # Independent agent: its own folder, its own identity, its own copy of the Claude key.
     objectives-agent:
         codeConfiguration:
             dependencyResolution: remote_build  # Foundry installs agents/objectives/requirements.txt
@@ -52,6 +52,47 @@ services:
                   description: Given a subject and a numbered list of exam skills, returns JSON {skill_numbers, reason}.
         uses:
             - ai-project
+    # Second independent agent, same setup as objectives-agent: own folder, own identity.
+    summarizer-agent:
+        codeConfiguration:
+            dependencyResolution: remote_build  # Foundry installs agents/summarizer/requirements.txt
+            entryPoint: summarizer_agent.py
+            runtime: python_3_13
+        container:
+            resources:
+                cpu: "0.5"
+                memory: 1.0Gi
+        description: Summarizes a study subject for exam AI-500 (JSON Summary). Claude Haiku via the Anthropic API.
+        environmentVariables:
+            - name: CLAUDE_API_KEY
+              value: ${CLAUDE_API_KEY}
+        host: azure.ai.agent
+        kind: hosted
+        language: python
+        name: summarizer-agent
+        project: agents/summarizer               # only this folder is uploaded
+        # What the CONTAINER speaks: native A2A v1.0 (A2AAgentServerHost serves /a2a).
+        protocols:
+            - protocol: a2a
+              version: 1.0.0
+        # The public endpoint: which doors Foundry opens, and who may knock.
+        # a2a = the agent-to-agent door. Foundry requires responses to stay enabled next to it.
+        # Apply without a new version: azd ai agent endpoint update summarizer-agent
+        agentEndpoint:
+            protocols:
+                - responses
+                - a2a
+            authorizationSchemes:
+                - type: Entra
+        # Discovery card other agents read (GET .../a2a/.well-known/agent-card.json).
+        agentCard:
+            description: Summarizes a study subject for exam AI-500.
+            skills:
+                - id: summarize-subject
+                  name: Summarize a study subject
+                  description: Given a subject and exam skills, returns JSON {topic, key_concepts, gotchas}.
+        uses:
+            - ai-project
     study-material-workflow:
         codeConfiguration:
             dependencyResolution: remote_build  # Foundry installs requirements.txt
@@ -61,9 +102,9 @@ services:
             resources:
                 cpu: "0.5"
                 memory: 1.0Gi
-        description: AI-500 study material workflow (Agent Framework workflow); calls objectives-agent.
+        description: AI-500 study material workflow (Agent Framework workflow); calls objectives-agent and summarizer-agent.
         environmentVariables:
-            # Where to find objectives-agent. No Claude key: this agent never calls Claude itself.
+            # Where to find the other agents. No Claude key: this agent never calls Claude itself.
             - name: FOUNDRY_PROJECT_ENDPOINT
               value: ${FOUNDRY_PROJECT_ENDPOINT}
         host: azure.ai.agent

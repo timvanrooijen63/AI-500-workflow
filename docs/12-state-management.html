@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>State in hosted agents</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+<nav><a href="index.html">← Workflows</a></nav>
+<h1>12 · State management in hosted agents</h1>
+<p class="lead">Where does a hosted agent "remember" things, and for how long? First: what a <strong>session</strong> is, because almost all state hangs off it. Then the four places state can live.</p>
+
+<div class="card">
+  <p><strong>Short answers for our app</strong></p>
+  <ul>
+    <li><strong>What is in a session?</strong> A running copy of our code and an empty disk. We write no files to it, so today it holds nothing we'd miss.</li>
+    <li><strong>Is it the conversation history?</strong> No. History is stored separately, and our workflow never reads it.</li>
+    <li><strong>Is the session ID passed to objectives-agent?</strong> No. It stops at the workflow. objectives-agent only gets the prompt.</li>
+  </ul>
+</div>
+
+<h2>What is a session? Not per request, not per server</h2>
+<p>A session is <strong>one ID, chosen by the caller or the platform, that groups many requests together</strong>. Every session gets its own sandbox: its own VM-isolated container, running its own copy of your code.</p>
+<ul>
+  <li><strong>Per what?</strong> Per session ID. The client can send its own <code>agent_session_id</code>. If it sends none, "the service creates one and returns it on the response". Send the same ID again, and the request lands in the same sandbox.</li>
+  <li><strong>Not per request:</strong> one session serves many requests (turns). "Each request resets the idle timer."</li>
+  <li><strong>Not per server:</strong> one hosted agent has many sessions at the same time, each in its own sandbox.</li>
+  <li><strong>Per user:</strong> "each caller sees and manages only the sessions that belong to their own identity" (from the Entra token).</li>
+  <li><strong>Per version:</strong> "Each session starts on a single version." A running session keeps that version even after you publish a new one.</li>
+</ul>
+<p><strong>Analogy:</strong> the hosted agent is a hotel. A session is a <strong>room key</strong>. Every guest who arrives without a key gets a new room. Show the same key again and you're back in the same room, with your things still there. A request is one visit to the room.</p>
+
+<svg viewBox="0 0 720 300" role="img" aria-label="One hosted agent (objectives-agent, version 3) contains several sessions. Session A belongs to user Tim and has its own sandbox running its own Python process with $HOME; it handled requests 1, 2 and 3. Session B belongs to the workflow's agent identity and has its own sandbox; it handled request 1. Separately, a conversation holds chat history in Foundry storage and is not the same as a session.">
+  <rect x="10" y="10" width="700" height="226" rx="10" class="box"/>
+  <text x="24" y="32" class="title">Hosted agent: objectives-agent (version 3)</text>
+  <text x="24" y="50" class="muted">The definition. Has no running code of its own. Sandboxes are made per session, on demand.</text>
+
+  <rect x="24" y="64" width="330" height="160" rx="8" class="hub"/>
+  <text x="38" y="86" class="title">Session A · key: 1508…</text>
+  <text x="38" y="104" class="muted">owner: Tim (from Entra token)</text>
+  <rect x="38" y="114" width="302" height="56" rx="6" class="box"/>
+  <text x="50" y="134">Sandbox A: own container</text>
+  <text x="50" y="154" class="muted">own Python process · own $HOME</text>
+  <text x="38" y="192">requests: #1 → #2 → #3</text>
+  <text x="38" y="212" class="muted">same agent_session_id = same sandbox</text>
+
+  <rect x="366" y="64" width="330" height="160" rx="8" class="hub"/>
+  <text x="380" y="86" class="title">Session B · key: 9c2e…</text>
+  <text x="380" y="104" class="muted">owner: the workflow's agent identity</text>
+  <rect x="380" y="114" width="302" height="56" rx="6" class="box"/>
+  <text x="392" y="134">Sandbox B: own container</text>
+  <text x="392" y="154" class="muted">own Python process · own $HOME</text>
+  <text x="380" y="192">requests: #1</text>
+  <text x="380" y="212" class="muted">no ID sent → platform made a new session</text>
+
+  <rect x="10" y="248" width="700" height="44" rx="8" class="warnbox"/>
+  <text x="24" y="267">A conversation is NOT a session: it's chat history in Foundry storage.</text>
+  <text x="24" y="284" class="muted">Reusing a session ID "doesn't, on its own, replay prior messages". For history: previous_response_id or conversation.</text>
+</svg>
+
+<div class="table-wrap"><table>
+  <tr><th>Word</th><th>What it is</th><th>How many</th><th>Who sets it</th></tr>
+  <tr><td>Hosted agent (version)</td><td>The deployed definition: code + settings</td><td>One per deploy</td><td>You (azd deploy)</td></tr>
+  <tr><td>Session</td><td>A sandbox (container + <code>$HOME</code>) bound to an ID and an owner</td><td>Many per agent</td><td>Client (<code>agent_session_id</code>) or platform</td></tr>
+  <tr><td>Request / turn</td><td>One call: one <code>execute()</code> or one workflow run</td><td>Many per session</td><td>Each call</td></tr>
+  <tr><td>Conversation</td><td>Chat history stored in Foundry (Responses only)</td><td>Separate from sessions</td><td><code>previous_response_id</code> / <code>conversation</code></td></tr>
+</table></div>
+
+<p>You saw this with <code>azd ai agent invoke</code>: <code>Session: (new -- server will assign)</code>, then <code>Session: 1508… (assigned by server)</code>. azd remembers that ID, so your next invoke goes back to the same session, unless you pass <code>--new-session</code>.</p>
+
+<div class="card">
+  <p><strong>If the client can send any session ID, can it guess someone else's?</strong></p>
+  <p>Guessing doesn't help: <strong>the ID is the room number, the Entra token is the key card.</strong> The door checks the card.</p>
+  <ul>
+    <li><strong>Owned by an identity:</strong> "each caller sees and manages only the sessions that belong to their own identity". That identity comes from the Entra token, which a client can't fake.</li>
+    <li><strong>State keyed by user + session:</strong> store names hash <code>[user_id, session_id]</code> (<code>_scope.py</code>). User B with user A's session ID gets a <em>different</em> key, so B never reaches A's history or checkpoints.</li>
+    <li><strong>Hard to guess anyway:</strong> platform IDs are long and random (ours: ~64 hex characters).</li>
+    <li><strong>Weak spot: delegated users.</strong> With <code>x-ms-user-identity</code> the <em>app</em> names the user, and "the header doesn't prevent different delegated users from sharing the same explicit session ID". Then the app must keep users' IDs apart.</li>
+    <li><strong>Admins:</strong> Foundry User on the project "can list, get, stop, and delete every session on the agent".</li>
+  </ul>
+</div>
+
+<h2>Follow one call through our app</h2>
+<p>You call the workflow with <code>{"input": "rag", "agent_session_id": "tim-session-1"}</code>:</p>
+
+<svg viewBox="0 0 720 270" role="img" aria-label="The client sends input rag and session ID tim-session-1 to the workflow. The workflow calls objectives-agent with only the prompt: no session ID and no history. Below the workflow, Foundry storage receives the input, the output and the checkpoints.">
+  <rect x="10" y="20" width="130" height="80" rx="8" class="box"/>
+  <text x="24" y="46" class="title">You</text>
+  <text x="24" y="66" class="muted">input: rag</text>
+  <text x="24" y="84" class="muted">tim-session-1</text>
+
+  <path d="M140 60 H222" class="line"/><path d="M222 55 l10 5 l-10 5 z" class="arrow"/>
+  <text x="146" y="48" class="muted">input + ID</text>
+
+  <rect x="234" y="20" width="200" height="80" rx="8" class="hub"/>
+  <text x="248" y="46" class="title">Workflow</text>
+  <text x="248" y="66" class="muted">session: tim-session-1</text>
+  <text x="248" y="84" class="muted">new workflow object per request</text>
+
+  <path d="M434 60 H508" class="line"/><path d="M508 55 l10 5 l-10 5 z" class="arrow"/>
+  <text x="440" y="48" class="muted">prompt only</text>
+
+  <rect x="520" y="20" width="190" height="80" rx="8" class="hub"/>
+  <text x="534" y="46" class="title">objectives-agent</text>
+  <text x="534" y="66" class="muted">doesn't know tim-session-1</text>
+  <text x="534" y="84" class="muted">new agent per request</text>
+
+  <path d="M334 100 V148" class="dash"/><path d="M329 148 l5 10 l5 -10 z" class="arrow"/>
+  <text x="346" y="132" class="muted">saved by the host, not by our code</text>
+
+  <rect x="10" y="160" width="700" height="96" rx="8" class="box"/>
+  <text x="24" y="184" class="title">Storage, outside the sandbox</text>
+  <text x="24" y="206">Response: the input "rag" and the output "Published: …"</text>
+  <text x="24" y="226">Checkpoints: the messages between executors, one save per superstep</text>
+  <text x="24" y="246" class="muted">The session ID is part of the storage name, so each session has its own checkpoints.</text>
+</svg>
+
+<h3>What the checkpoints contain</h3>
+<p>One run of <code>rag</code> saved six checkpoints. Each holds the messages waiting for the next step, plus workflow state:</p>
+<div class="table-wrap"><table>
+  <tr><th>Saved after</th><th>Message waiting</th></tr>
+  <tr><td>Start</td><td><code>'rag'</code></td></tr>
+  <tr><td>Objectives</td><td><code>StudyObjectives(subject='rag', skills=[…])</code></td></tr>
+  <tr><td>Summarizer</td><td><code>Summary(topic=…, key_concepts=[…], gotchas=[…])</code></td></tr>
+  <tr><td>StudyPage + QuizWriter</td><td>one message from each branch</td></tr>
+  <tr><td>QuizRenderer</td><td><code>'&lt;quiz: …&gt;'</code></td></tr>
+  <tr><td>Publisher</td><td>none: the run is finished</td></tr>
+</table></div>
+<p>So a checkpoint is a <strong>save game</strong>: where the run was, not what was said in a chat.</p>
+
+<h3>What a second call remembers</h3>
+<div class="table-wrap"><table>
+  <tr><th>Second call</th><th>What the platform does</th><th>What our workflow sees</th></tr>
+  <tr><td>Same <code>agent_session_id</code></td><td>Same sandbox. Starts a new run, with no link to the first</td><td>Only the new input</td></tr>
+  <tr><td>Also <code>previous_response_id</code></td><td>Links the new response to the first input and output, and restores the last checkpoint</td><td>Still only the new input</td></tr>
+</table></div>
+<p>The second row surprises people. The history <em>is</em> stored and linked, but our parser reads only this turn's text:</p>
+<pre><code># hosted_workflow.py
+subject = (await request.get_input_text() or "").strip()   # this turn only
+return WorkflowTurn(input=subject)</code></pre>
+<p>That fits this app: every subject is a separate job. To support "make the quiz harder", we would have to load the earlier result ourselves and put it in the message.</p>
+
+<h3>What objectives-agent receives</h3>
+<pre><code># study_material_workflow.py
+response = await self.agent.run(prompt)   # no session=..., so no context to continue</code></pre>
+<p>The A2A request carries the prompt, a new message ID and an Entra token. It has no <code>agent_session_id</code> and no <code>contextId</code> (A2A's own ID for grouping messages). <strong>Each agent has its own sessions.</strong> If a downstream agent needs earlier information, the workflow must send it.</p>
+<p class="muted">Tested locally in Dec 2026 with a fake objectives-agent that printed each request. The "same sandbox" part comes from Learn: locally there is one process and no sandbox. Local storage is in <code>~/.agentserver/</code>, so you can open the files yourself.</p>
+
+<h2>Session strategies for multi-agent solutions</h2>
+<p>Every hosted agent has its own sessions, so there is no single session for the whole solution. The design question is: <strong>who remembers what?</strong></p>
+
+<svg viewBox="0 0 720 236" role="img" aria-label="Three strategies side by side. A: the workflow sends everything the agent needs. B: the workflow sends a contextId so the agent can continue the same context. C: the workflow and the agent both use a shared store and pass only a job ID.">
+  <text x="10" y="18" class="title">A · Send everything</text>
+  <rect x="10" y="30" width="220" height="50" rx="8" class="hub"/>
+  <text x="24" y="60">Workflow: remembers</text>
+  <path d="M120 80 V138" class="line"/><path d="M115 138 l5 10 l5 -10 z" class="arrow"/>
+  <text x="130" y="116" class="muted">full input</text>
+  <rect x="10" y="150" width="220" height="50" rx="8" class="box"/>
+  <text x="24" y="180">Agent: remembers nothing</text>
+  <text x="10" y="224" class="muted">Our app today</text>
+
+  <text x="250" y="18" class="title">B · Continue a context</text>
+  <rect x="250" y="30" width="220" height="50" rx="8" class="box"/>
+  <text x="264" y="60">Workflow: keeps contextId</text>
+  <path d="M360 80 V138" class="line"/><path d="M355 138 l5 10 l5 -10 z" class="arrow"/>
+  <text x="370" y="116" class="muted">new text + contextId</text>
+  <rect x="250" y="150" width="220" height="50" rx="8" class="hub"/>
+  <text x="264" y="180">Agent: remembers its part</text>
+  <text x="250" y="224" class="muted">Back-and-forth with one agent</text>
+
+  <text x="490" y="18" class="title">C · Shared store</text>
+  <rect x="490" y="30" width="120" height="50" rx="8" class="box"/>
+  <text x="504" y="60">Workflow</text>
+  <path d="M530 80 V138" class="line"/><path d="M525 138 l5 10 l5 -10 z" class="arrow"/>
+  <text x="540" y="116" class="muted">job ID</text>
+  <rect x="490" y="150" width="120" height="50" rx="8" class="box"/>
+  <text x="504" y="180">Agent</text>
+  <rect x="636" y="76" width="74" height="78" rx="8" class="hub"/>
+  <text x="650" y="110">Cosmos</text><text x="650" y="128">DB</text>
+  <path d="M610 60 L636 88 M610 170 L636 142" class="dash"/>
+  <text x="490" y="224" class="muted">Large or long-lived data</text>
+</svg>
+
+<div class="table-wrap"><table>
+  <tr><th>Strategy</th><th>Use it when</th><th>Trade-off</th></tr>
+  <tr><td><strong>A · Send everything</strong><br>stateless agent</td><td>Each call is a complete task, like picking skills for one subject</td><td>Simple, safe to retry, easy to test. Long inputs cost more tokens</td></tr>
+  <tr><td><strong>B · Continue a context</strong><br>A2A <code>contextId</code></td><td>Several turns with the same agent: "now make question 3 harder"</td><td>Small messages, but the agent must store its own history, and you must keep the ID</td></tr>
+  <tr><td><strong>C · Shared store</strong><br>pass a job ID</td><td>Several agents need the same large data, or it must outlive the sessions</td><td>Extra service. Each agent needs access, and must check who may read that ID</td></tr>
+</table></div>
+<p><strong>Rule of thumb:</strong> start with A. Let the workflow own the state and keep the specialist agents stateless. Use B or C only for a step that needs it. You can mix them.</p>
+
+<h3>Strategy B in code</h3>
+<p>Over A2A you don't send a hosted session ID. You send back the <code>contextId</code>, and "Foundry derives session affinity from the <code>contextId</code>". Without one, a message gets "a one-shot session". <code>A2AAgent</code> handles this if you pass an <code>AgentSession</code>:</p>
+<pre><code># Example, not in our app
+session = agent.create_session()
+await agent.run("Write 5 questions", session=session)        # sends no contextId, gets one back
+await agent.run("Make question 3 harder", session=session)   # sends that contextId</code></pre>
+<p><strong>The catch:</strong> the second call contains only the new text. And "reusing a <code>contextId</code> doesn't automatically restore … conversation history". So the remote agent has to save and load its own history. Our objectives-agent doesn't, so with this code it would still forget the first call.</p>
+
+<h3>Inside one workflow</h3>
+<p>Executors in the same workflow don't need any of this. They pass typed messages (our <code>StudyObjectives</code>), or share values with <code>ctx.set_state()</code> and <code>ctx.get_state()</code>. Both are saved in the checkpoints. That state stays in the workflow: a remote agent can't see it.</p>
+<p class="muted">Tested locally: which <code>contextId</code> <code>A2AAgent</code> sends, with and without a session. The A2A quotes come from Learn (<a href="https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/hosted-agents">Hosted agents</a>, <a href="https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/host-agent-to-agent-server">Host an A2A server</a>). A, B and C are our own names: the Learn pages we read give no guidance on sharing state between agents.</p>
+
+<h2>The four places state can live</h2>
+
+<svg viewBox="0 0 720 330" role="img" aria-label="Four layers of state, from short to long life. Per request: objects built in execute or build_workflow, gone after the reply. Process memory: module-level and __init__ objects, shared by all requests in one session's sandbox, gone when the sandbox stops. Session sandbox: $HOME and /files, kept across turns and idle periods, session deleted after 30 days idle. Foundry storage: conversations, agent sessions, workflow checkpoints and A2A tasks, keyed per user and session, default 30 days.">
+  <text x="10" y="18" class="title">Shorter life ↑</text>
+
+  <rect x="10" y="30" width="700" height="58" rx="8" class="box"/>
+  <text x="24" y="52" class="title">1 · Per request</text>
+  <text x="24" y="72" class="muted">create_agent() in execute(), build_workflow(). Gone after the reply. Nothing can leak between requests.</text>
+
+  <rect x="10" y="98" width="700" height="58" rx="8" class="box"/>
+  <text x="24" y="120" class="title">2 · Process memory (Python objects in the sandbox)</text>
+  <text x="24" y="140" class="muted">ObjectivesExecutor(), EXAM_SKILLS. Shared by all requests IN THIS SESSION. Gone when the sandbox stops.</text>
+
+  <rect x="10" y="166" width="700" height="58" rx="8" class="hub"/>
+  <text x="24" y="188" class="title">3 · Session disk ($HOME, /files)</text>
+  <text x="24" y="208" class="muted">Files in the session's sandbox. Kept across turns and idle periods. Session deleted after 30 days idle.</text>
+
+  <rect x="10" y="234" width="700" height="58" rx="8" class="hub"/>
+  <text x="24" y="256" class="title">4 · Foundry storage (managed by the host)</text>
+  <text x="24" y="276" class="muted">Conversations, agent sessions, workflow checkpoints, A2A tasks. Keyed per user + session. Default 30-day TTL.</text>
+
+  <text x="10" y="318" class="title">Longer life ↓</text>
+</svg>
+
+<div class="table-wrap"><table>
+  <tr><th>Place</th><th>Lives</th><th>Shared by</th><th>Good for</th><th>Bad for</th></tr>
+  <tr><td>1 · Per request</td><td>One request</td><td>Nobody</td><td>Agents, clients, working data</td><td>Anything for the next turn</td></tr>
+  <tr><td>2 · Process memory</td><td>Until the sandbox stops (idle timeout, restart)</td><td>All requests in one session. <strong>Locally: everyone</strong>, because one process serves all</td><td>Config, read-only data loaded once</td><td>Anything you must not lose</td></tr>
+  <tr><td>3 · Session disk</td><td>The session</td><td>One session</td><td>Files the agent generates or receives</td><td>Data that must outlive the session</td></tr>
+  <tr><td>4 · Foundry storage</td><td>TTL (default 30 days)</td><td>One user + session</td><td>History, checkpoints, tasks</td><td>Large data (items up to 1 MB)</td></tr>
+</table></div>
+
+<h2>In our project</h2>
+<p><strong>objectives-agent</strong> builds the agent fresh on every message (place 1). Only the executor object lives in place 2, once per sandbox:</p>
+<pre><code># agents/objectives/objectives_agent.py
+async def execute(self, context, event_queue):
+    response = await create_agent().run(context.get_user_input())  # fresh agent per request
+    ...
+A2AAgentServerHost(agent_card=CARD, agent_executor=ObjectivesExecutor()).run()  # ONE per process</code></pre>
+<p>Is place 1 needed here? Not strictly. <code>agent.run()</code> without a <code>session</code> keeps no history: in <code>agent_framework/_agents.py</code> the session-update code returns early when <code>session is None</code>. The real cost is a new <code>AsyncAnthropic</code> client, so a new HTTP connection, per request. We accept that for safety. Note that an <em>Agent Framework</em> <code>AgentSession</code> (conversation memory inside the agent) is a different thing from a <em>Foundry</em> hosted session (the sandbox).</p>
+
+<p><strong>The workflow</strong> uses place 1 (<code>build_workflow</code> factory) and place 4 without us writing storage code. The host saves a <strong>checkpoint</strong> after every superstep, as seen in our Foundry log:</p>
+<pre><code>Foundry storage PUT ***/storage/state_stores/*/items/* -> 201
+agent_framework._workflows._runner: Created checkpoint: 6065355a-... at iteration 0
+agent_framework._workflows._runner: Starting superstep 1</code></pre>
+<p>That's why <code>register_checkpoint_type(StudyObjectives)</code> exists: checkpoints rebuild only allowlisted message types.</p>
+
+<h2>Who stores what in Foundry (place 4)</h2>
+<ul>
+  <li><strong>Responses host</strong>: conversation history ("a durable record … stored in Foundry"). Clients chain turns with <code>previous_response_id</code> or a <code>conversation</code>.</li>
+  <li><strong>Agent Framework hosting</strong>: <code>FoundryAgentSessionStore</code> (agent sessions) and <code>FoundryCheckpointStore</code> (workflow checkpoints), in <code>agent_framework_foundry_hosting/_state_store.py</code>.</li>
+  <li><strong>A2A host</strong>: <code>FoundryTaskStore</code> for A2A tasks when hosted. Locally it falls back to <code>InMemoryTaskStore</code> (<code>azure/ai/agentserver/a2a/_host.py</code>), so locally tasks vanish on restart.</li>
+  <li>Store names include a hash of <code>[user_id, session_id]</code> (<code>_scope.py</code>, <code>storage_key</code>). This is why the host insists on a user ID (<a href="10-agent-identity.html">page 10</a>): no user means no place to put the state.</li>
+</ul>
+
+<div class="note">
+  <p><strong>Not verified</strong></p>
+  <ul>
+    <li>That each workflow run gives objectives-agent a new session. Learn says so (no <code>contextId</code> = "one-shot session"), and we send none, but we haven't watched it happen in Foundry.</li>
+    <li>Whether one sandbox can ever serve several sessions. Learn says "a new VM-isolated sandbox for each session", but doesn't rule out sharing.</li>
+    <li>Whether <code>$HOME</code> survives a container <em>restart</em>, and what a redeploy does to running sessions. Learn calls a redeploy a "container teardown", but doesn't spell out the effect on sessions.</li>
+    <li>Retention period for Responses conversations. The pages I read give none.</li>
+    <li>What the platform answers when user B sends user A's session ID: an error, or a fresh session for B. Not stated on Learn, not tested.</li>
+  </ul>
+</div>
+
+<div class="exam">
+  <p><strong>Exam gotchas</strong></p>
+  <ul>
+    <li><strong>Session ≠ request ≠ conversation.</strong> Session = sandbox + ID. Request = one turn. Conversation = chat history. Reusing a session ID doesn't replay history.</li>
+    <li><strong>Session IDs don't travel.</strong> In a multi-agent system each agent has its own sessions. Pass context to the next agent explicitly.</li>
+    <li>The ID depends on the protocol: Responses and Invocations use <code>agent_session_id</code>, <strong>A2A uses <code>contextId</code></strong>.</li>
+    <li>Default design: the orchestrator owns the state, specialist agents are stateless. Shared, long-lived data goes in an external store such as <strong>Cosmos DB</strong>, not in a session.</li>
+    <li>Checkpoint = progress of a <em>workflow run</em>. Conversation = messages of a <em>chat</em>. Resuming one doesn't give you the other.</li>
+    <li>No <code>agent_session_id</code> → the platform creates a <strong>new</strong> session (new sandbox). Send the returned ID back to stay in the same one.</li>
+    <li>Hosted agents <strong>scale per session, not per replica</strong>: "no replica count to configure".</li>
+    <li>Sessions are scoped to the <strong>caller's identity</strong>. Delegated users (<code>x-ms-user-identity</code>) can share an explicit session ID if the app lets them.</li>
+    <li><strong>An ID is not a secret.</strong> Authorize on an authenticated identity (Entra), never on something the client sends, like a session ID or user ID.</li>
+    <li>A running session stays on the version it started with. New versions apply when it resumes after idle.</li>
+    <li>Session idle timeout: 2–240 minutes, <strong>default 15</strong>. Deleted after <strong>30 days</strong> of inactivity.</li>
+    <li>Python variables live as long as the sandbox: lost when it stops. Locally, one process serves everyone, so per-user data in a variable <em>leaks</em>.</li>
+    <li><strong>Responses</strong> protocol: the platform stores history. <strong>Invocations</strong> protocol: it doesn't, and your container manages state.</li>
+    <li>Workflows survive interruptions through <strong>checkpoints</strong>. Custom message types must be registered.</li>
+    <li>State store: items up to 1 MB, default idle TTL 30 days. Writes renew the TTL, reads don't.</li>
+    <li>Production options for your own state: <strong>Cosmos DB</strong> (history, documents), <strong>Azure Cache for Redis</strong> (fast, short-lived), <strong>Blob Storage</strong> (files).</li>
+  </ul>
+</div>
+<p class="muted">Sources: learn.microsoft.com <a href="https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/hosted-agents">Hosted agents</a>, <a href="https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/manage-hosted-sessions">Manage hosted sessions</a>, <a href="https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-state-store">Agent state store</a>, <a href="https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/host-agent-to-agent-server">Host an A2A server</a>. Installed packages: agent-framework-core 1.27.0, agent-framework-foundry-hosting 1.0.0b261208, azure-ai-agentserver-a2a 1.0.0b1. Checked Dec 2026.</p>
+</main>
+</body>
+</html>

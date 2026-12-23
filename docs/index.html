@@ -18,13 +18,14 @@
 <div class="card"><a href="02-executors-and-edges.html"><strong>2 · Executors, edges and supersteps</strong></a><br>Boxes, arrows, and the rounds the engine runs in.</div>
 <div class="card"><a href="03-fan-out-fan-in.html"><strong>3 · Fan-out and fan-in</strong></a><br>Run branches in parallel, then wait and combine.</div>
 <div class="card"><a href="04-orchestration-patterns.html"><strong>4 · Orchestration patterns</strong></a><br>Sequential, concurrent, handoff, group chat, magentic, and why handoff isn't "passing on".</div>
-<div class="card"><a href="05-agents-in-workflows.html"><strong>5 · Agents as workflow steps</strong></a><br>AgentExecutor, and structured output between agents.</div>
+<div class="card"><a href="05-agents-in-workflows.html"><strong>5 · Agents as workflow steps</strong></a><br>AgentExecutor, structured output between agents, and what happens when it gets cut off.</div>
 <div class="card"><a href="06-mcp-learn-server.html"><strong>6 · MCP: the Microsoft Learn server</strong></a><br>A standard plug for tools, and the two ways to connect.</div>
 <div class="card"><a href="07-workflow-as-hosted-agent.html"><strong>7 · A workflow as a hosted agent</strong></a><br>Factory + parse_response, and where generated files can live.</div>
 <div class="card"><a href="08-study-material-workflow.html"><strong>8 · The study material workflow (dummy steps)</strong></a><br>Our shape with dummy executors: unequal branches, fan-in buffering, real parallelism.</div>
 <div class="card"><a href="09-agent-to-agent-calls.html"><strong>9 · Agent-to-agent calls</strong></a><br>The workflow calls the deployed objectives-agent: FoundryAgent, Responses protocol, Entra auth.</div>
 <div class="card"><a href="10-agent-identity.html"><strong>10 · Agent identity</strong></a><br>Two ways for agents to call agents: pass the user's token (delegated) or use the agent's own ID (app-only).</div>
-<div class="card"><a href="11-a2a-endpoint.html"><strong>11 · A2A: how agents talk to agents</strong></a><br>Agent card, SendMessage, message vs task, the code path on receive, and A2A in Foundry (door vs language).</div>
+<div class="card"><a href="11-a2a-endpoint.html"><strong>11 · A2A: how agents talk to agents</strong></a><br>Message vs task, and the four ways to get the answer: sync, poll, stream, push. Plus A2A in Foundry.</div>
+<div class="card"><a href="12-state-management.html"><strong>12 · State management in hosted agents</strong></a><br>What a session is (not per request, not per server), what our app stores and passes on, session strategies for multi-agent solutions, and the four places state lives: per request, process memory, session disk, Foundry storage.</div>
 </main>
 </body>
 </html>

@@ -1,0 +1,4 @@
+# What NOT to upload when deploying summarizer-agent (this folder only).
+__pycache__/
+*.pyc
+.env
