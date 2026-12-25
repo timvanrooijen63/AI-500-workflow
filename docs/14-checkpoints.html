@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Checkpoints</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+<nav><a href="index.html">← Workflows</a></nav>
+<h1>14 · Checkpoints</h1>
+<p class="lead">A checkpoint is a save game for a workflow run. Stop the script, or let it crash, and continue later without redoing the finished steps.</p>
+
+<svg viewBox="0 0 720 230" role="img" aria-label="Process 1 runs objectives and skill_review, saving a checkpoint after each superstep, then stops. The checkpoints are in a folder. Process 2 loads the newest checkpoint and continues with skill_review and the summarizer, without running objectives again.">
+  <defs><marker id="c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="arrow"/></marker></defs>
+  <text x="20" y="22" class="title">Process 1</text><text x="400" y="22" class="title">Process 2: --resume</text>
+  <line x1="360" y1="10" x2="360" y2="130" class="dash"/>
+  <rect x="20" y="40" width="120" height="50" rx="8" class="box"/><text x="34" y="70" class="title">objectives</text>
+  <rect x="190" y="40" width="140" height="50" rx="8" class="hub"/><text x="204" y="62" class="title">skill_review</text><text x="204" y="80" class="muted">asks, then Ctrl+C</text>
+  <rect x="400" y="40" width="130" height="50" rx="8" class="hub"/><text x="414" y="62" class="title">skill_review</text><text x="414" y="80" class="muted">asks again</text>
+  <rect x="585" y="40" width="120" height="50" rx="8" class="box"/><text x="598" y="70" class="title">summarizer</text>
+  <path d="M140 65 L188 65" class="line" marker-end="url(#c)"/>
+  <path d="M530 65 L583 65" class="line" marker-end="url(#c)"/>
+  <rect x="20" y="160" width="685" height="50" rx="8" class="warnbox"/><text x="36" y="182" class="title">.checkpoints/</text><text x="36" y="200" class="muted">one JSON file per checkpoint</text>
+  <path d="M80 90 L80 158" class="line" marker-end="url(#c)"/><text x="90" y="130" class="muted">save</text>
+  <path d="M260 90 L260 158" class="line" marker-end="url(#c)"/><text x="270" y="130" class="muted">save</text>
+  <path d="M465 158 L465 92" class="line" marker-end="url(#c)"/><text x="475" y="130" class="muted">load the newest</text>
+</svg>
+
+<h2>The idea</h2>
+<ul>
+  <li><strong>When:</strong> at the start of a run and after every superstep (<a href="02-executors-and-edges.html">page 2</a>). Never in the middle of a step.</li>
+  <li><strong>What:</strong> the messages waiting for the next step, the workflow state, and open questions to a human.</li>
+  <li><strong>Where:</strong> in a <code>checkpoint_storage</code>. You choose which one.</li>
+</ul>
+<table>
+  <tr><th>Storage</th><th>Survives a restart?</th><th>Use it for</th></tr>
+  <tr><td><code>InMemoryCheckpointStorage</code></td><td>No</td><td>Tests</td></tr>
+  <tr><td><code>FileCheckpointStorage</code></td><td>Yes, on that disk</td><td>Local runs (our terminal script)</td></tr>
+  <tr><td><code>FoundryCheckpointStore</code></td><td>Yes, in Foundry storage</td><td>Hosted agents: the host sets it up (<a href="12-state-management.html">page 12</a>)</td></tr>
+</table>
+<p>Need another place, such as your own database? Write a class with the methods of the <code>CheckpointStorage</code> protocol (<code>save</code>, <code>load</code>, <code>list_checkpoints</code>, <code>get_latest</code>, ...).</p>
+
+<h2>Our code (<code>study_material_workflow.py</code>, shortened)</h2>
+<pre><code>storage = FileCheckpointStorage(CHECKPOINT_DIR)
+
+# New run: saves as it goes
+result = await workflow.run(subject, checkpoint_storage=storage)
+
+# Resume: an id instead of a subject. The subject is in the checkpoint.
+result = await workflow.run(checkpoint_id=checkpoint_id, checkpoint_storage=storage)</code></pre>
+<p>Try it:</p>
+<pre><code>uv run study_material_workflow.py rag             # press Ctrl+C at the question
+uv run study_material_workflow.py --resume        # same question, no new call to objectives-agent
+uv run study_material_workflow.py --resume &lt;id&gt;   # go back to an earlier checkpoint</code></pre>
+
+<h2>What one run saves</h2>
+<p>From a test run that stopped at the question, was resumed, and then crashed in the summarizer:</p>
+<table>
+  <tr><th>Superstep</th><th>What is saved</th><th>Resume from here</th></tr>
+  <tr><td>0</td><td>The subject</td><td>Runs everything</td></tr>
+  <tr><td>1</td><td>Message from <code>objectives</code></td><td>Starts at the review</td></tr>
+  <tr><td>2</td><td>The open question</td><td>Asks you again</td></tr>
+  <tr><td>3</td><td>The question again (saved by the resume), then your answer</td><td>Asks again, or uses the answer</td></tr>
+  <tr><td>4</td><td>Message from <code>skill_review</code></td><td>Starts at the summarizer: <strong>no second approval</strong></td></tr>
+</table>
+
+<h2>What we learned</h2>
+<ul>
+  <li><strong>A crash costs one superstep.</strong> The summarizer failed after the approval. <code>--resume</code> only repeated the summarizer.</li>
+  <li><strong>Resuming repeats the unfinished step.</strong> If that step had already sent an email before it crashed, it sends it twice. Make such steps <strong>idempotent</strong> (safe to run twice).</li>
+  <li><strong>Going back makes a branch.</strong> We resumed the paused checkpoint a second time and chose <code>none</code>. The first result stayed; both branches point to the same <code>previous_checkpoint_id</code>.</li>
+  <li><strong>The superstep number is not an id.</strong> Two checkpoints can both be superstep 3. Use <code>checkpoint_id</code>.</li>
+  <li><strong>Pass the storage on every <code>run()</code> call</strong>, also with <code>responses=</code>. It counts for that call only.</li>
+  <li><strong>Don't put storage in <code>build_workflow()</code>.</strong> The Foundry host uses that factory too and refuses: "Native hosting owns checkpoint storage; build the workflow without a store."</li>
+  <li><strong>A changed graph can't resume.</strong> The checkpoint has a hash of the workflow's shape. If it differs, you get "Workflow graph has changed since the checkpoint was created".</li>
+  <li><strong>Nothing is cleaned up.</strong> The folder keeps growing, and all subjects share it: "newest" is the newest of <em>any</em> run. Delete <code>.checkpoints/</code> to start clean.</li>
+</ul>
+<p>Checkpoint files contain <code>pickle</code> data, which can run code when loaded. That's why custom types need <code>register_checkpoint_type</code> (<a href="07-workflow-as-hosted-agent.html">page 7</a>). Treat the folder as private: it's in <code>.gitignore</code> and <code>.agentignore</code>.</p>
+<p class="muted">Verified locally (Dec 2026, core 1.27.0) with faked agent answers: stop and resume, crash and resume, going back, resuming a finished run. Read in the source but not run: the host's refusal (<code>_workflow_source.py</code>) and the graph check (<code>_runner.py</code>).</p>
+
+<div class="exam">
+  <p><strong>Exam gotchas</strong></p>
+  <ul>
+    <li>Checkpoint = progress of a <em>workflow run</em>. Session or conversation = <em>chat history</em>. "Continue a failed run without repeating finished steps" means checkpoint.</li>
+    <li>In-memory storage doesn't survive a restart. For long runs and human approval you need durable storage.</li>
+    <li>Checkpoints are at superstep boundaries. One long step is all or nothing, so split expensive work into steps.</li>
+    <li>A retry fixes a short hiccup <em>within</em> a step. A checkpoint gets you past a crash or a long wait. You often want both.</li>
+    <li>Resuming means a step can run more than once: think of idempotency.</li>
+  </ul>
+</div>
+</main>
+</body>
+</html>

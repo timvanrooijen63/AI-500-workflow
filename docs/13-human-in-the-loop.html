@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Human-in-the-loop</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+<nav><a href="index.html">← Workflows</a></nav>
+<h1>13 · Human-in-the-loop</h1>
+<p class="lead">The workflow stops, asks a person, and continues with the answer. In our app you check which exam skills the objectives agent picked, on every run.</p>
+
+<svg viewBox="0 0 720 250" role="img" aria-label="Run 1: objectives sends StudyObjectives to skill_review, which asks a human and the run goes idle. Run 2: the human's ReviewDecision comes back to skill_review, which sends the kept skills to the summarizer, or stops the workflow.">
+  <defs><marker id="h" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="arrow"/></marker></defs>
+  <text x="20" y="22" class="title">Run 1: ask</text><text x="400" y="22" class="title">Run 2: continue</text>
+  <line x1="360" y1="10" x2="360" y2="240" class="dash"/>
+  <rect x="20" y="40" width="120" height="50" rx="8" class="box"/><text x="34" y="70" class="title">objectives</text>
+  <rect x="200" y="40" width="130" height="50" rx="8" class="hub"/><text x="214" y="62" class="title">skill_review</text><text x="214" y="80" class="muted">ask()</text>
+  <rect x="400" y="40" width="130" height="50" rx="8" class="hub"/><text x="414" y="62" class="title">skill_review</text><text x="414" y="80" class="muted">on_decision()</text>
+  <rect x="590" y="40" width="115" height="50" rx="8" class="box"/><text x="602" y="70" class="title">summarizer</text>
+  <path d="M140 65 L198 65" class="line" marker-end="url(#h)"/>
+  <path d="M530 65 L588 65" class="line" marker-end="url(#h)"/>
+  <rect x="265" y="170" width="190" height="50" rx="8" class="warnbox"/><text x="280" y="192" class="title">Human</text><text x="280" y="210" class="muted">minutes or hours later</text>
+  <path d="M265 90 L300 168" class="line" marker-end="url(#h)"/><text x="130" y="135" class="muted">request_info event</text>
+  <path d="M425 170 L460 92" class="line" marker-end="url(#h)"/><text x="455" y="135" class="muted">ReviewDecision(keep=[0, 2])</text>
+</svg>
+
+<h2>The idea</h2>
+<p>Think of a form that needs a signature. The clerk puts it in the out-tray and does something else. When the signed form comes back, the work continues. Nobody stands waiting at the desk.</p>
+<ul>
+  <li><strong><code>ctx.request_info(data, ResponseType)</code></strong> asks the question. It does <em>not</em> wait for the answer. The run goes idle.</li>
+  <li><strong><code>@response_handler</code></strong> marks the method that receives the answer, together with the original question.</li>
+  <li><strong><code>workflow.run(responses={request_id: answer})</code></strong> continues the run.</li>
+</ul>
+
+<h2>Our code (<code>study_material_workflow.py</code>, shortened)</h2>
+<pre><code>class ReviewDecision(BaseModel):
+    keep: list[int]                       # positions in the list; empty = stop
+
+class SkillReview(Executor):
+    @handler
+    async def ask(self, objectives: StudyObjectives, ctx: WorkflowContext) -&gt; None:
+        await ctx.request_info(objectives, ReviewDecision)
+
+    @response_handler
+    async def on_decision(self, objectives: StudyObjectives, decision: ReviewDecision,
+                          ctx: WorkflowContext[StudyObjectives, str]) -&gt; None:
+        ...  # unknown number: ask again | empty: yield_output("Stopped") | else: send kept skills</code></pre>
+<p>And the side that asks the person:</p>
+<pre><code>result = await workflow.run(subject)
+while requests := result.get_request_info_events():      # paused?
+    answers = {e.request_id: ask_in_terminal(e.data) for e in requests}
+    result = await workflow.run(responses=answers)       # continue</code></pre>
+<p>Try it: <code>uv run study_material_workflow.py "human-in-the-loop"</code>. Press Enter to keep all, type <code>0,2</code> to keep those, or <code>none</code> to stop.</p>
+
+<h2>Why here, and why like this</h2>
+<ul>
+  <li><strong>Early.</strong> A wrong skill makes the summary, page and quiz wrong. We check before the summarizer spends tokens.</li>
+  <li><strong>Code checks shape, the human checks meaning.</strong> Code knows that skill 12 exists. A person knows whether it fits the subject.</li>
+  <li><strong>Edit, not only yes/no.</strong> One wrong skill doesn't mean starting over. You can remove skills, but not add any (yet).</li>
+  <li><strong>Its own executor.</strong> Objectives keeps one job, and the review is easy to move or remove.</li>
+  <li><strong>Check human input too.</strong> After an unknown number the step asks again instead of guessing.</li>
+</ul>
+
+<h2>Hosted: two requests</h2>
+<p>There is no terminal in Foundry, so the <em>caller</em> passes on the question. The first response is <code>completed</code>, but contains a <code>function_call</code> named <code>request_info</code>. The answer is a second request:</p>
+<pre><code>{
+  "previous_response_id": "&lt;id of response 1&gt;",
+  "agent_session_id": "&lt;agent_session_id of response 1&gt;",
+  "input": [{"type": "function_call_output", "call_id": "&lt;call_id&gt;",
+             "output": "{\"keep\": [0, 2]}"}]
+}</code></pre>
+<p>Between the two requests the run lives in a <strong>checkpoint</strong>, not in memory. We stopped the server, started it again, and the answer still worked.</p>
+
+<h2>Where does the person click? The app in between</h2>
+<svg viewBox="0 0 720 110" role="img" aria-label="The browser page sends start and approve to approve_ui.py, which adds the Azure token and calls the hosted workflow.">
+  <defs><marker id="u" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="arrow"/></marker></defs>
+  <rect x="10" y="30" width="150" height="55" rx="8" class="warnbox"/><text x="24" y="54" class="title">Browser</text><text x="24" y="72" class="muted">approve.html</text>
+  <rect x="280" y="30" width="160" height="55" rx="8" class="hub"/><text x="294" y="54" class="title">approve_ui.py</text><text x="294" y="72" class="muted">adds the Azure token</text>
+  <rect x="560" y="30" width="150" height="55" rx="8" class="box"/><text x="574" y="54" class="title">Workflow</text><text x="574" y="72" class="muted">Responses endpoint</text>
+  <path d="M160 57 L278 57" class="line" marker-end="url(#u)"/><text x="170" y="48" class="muted">/start, /approve</text>
+  <path d="M440 57 L558 57" class="line" marker-end="url(#u)"/><text x="450" y="48" class="muted">two requests</text>
+</svg>
+<p>A person never types that JSON. An app shows the question and sends the answer. Ours is <code>uv run approve_ui.py</code>, then <code>http://localhost:8000</code>. In production this could be your own web app, or a Teams card with buttons.</p>
+<ul>
+  <li><strong>The token stays in the script.</strong> The browser never sees it.</li>
+  <li><strong>The page remembers three ids</strong> of the paused run. Refresh and they are gone. A real app stores them in a database, checks <em>who</em> may approve, and logs the decision.</li>
+  <li><strong><code>azd ai agent invoke</code> can start a run, but not answer it.</strong> It sends everything as text, even a JSON file given with <code>-f</code> (seen in the request it sends, azd 1.41.0, <code>--local</code>).</li>
+</ul>
+
+<h2>What we learned</h2>
+<ul>
+  <li><strong>Lesson: tell the host what an answer is.</strong> Our <code>to_turn</code> (<code>parse_response</code>) treated every request as a new subject, so the answer failed with "input parsing failed". It now returns <code>WorkflowTurn(responses=await request.get_workflow_responses())</code> for a <code>function_call_output</code>.</li>
+  <li><strong>Lesson: send the session along.</strong> Locally, <code>previous_response_id</code> without <code>agent_session_id</code> failed: the host looks for the checkpoint within that session.</li>
+  <li><strong>Lesson: plain text is not an answer.</strong> Replying "yes" to a paused run fails. The answer must be a <code>function_call_output</code>.</li>
+  <li><strong>Lesson: <code>store: false</code> can't pause.</strong> Nothing is saved, so there is nothing to continue, and the host refuses.</li>
+</ul>
+<p class="muted">Verified locally (Dec 2026, core 1.27.0, foundry-hosting 1.0.0b261208) with faked agent answers: keep all, keep some, stop, unknown number, and continuing after a server restart. Source: <code>_workflow_context.py</code>, <code>_request_info_mixin.py</code>, <code>_workflow_responses.py</code>. Not checked: the same flow deployed in Foundry, and whether the Foundry playground can send this answer. The approval page is tested in a browser against the local host only.</p>
+
+<div class="exam">
+  <p><strong>Exam gotchas</strong></p>
+  <ul>
+    <li>Skill area: "Implement human-in-the-loop processes, including <strong>approval workflows, overrides, and edge case handling</strong>". Ours has all three: approve all, change the list, and stop or ask again.</li>
+    <li>A pause that must survive a restart needs a <strong>checkpoint</strong>. An open connection or a variable in memory isn't enough.</li>
+    <li>Two kinds of approval: <strong>tool approval</strong> (may the agent call this tool?) and <strong>workflow review</strong> (is this result good enough to continue?). This page is the second.</li>
+    <li>Reviewing every run is safest, but slow, and people start clicking "OK" without reading. The alternative is to ask only when there is a risk or doubt.</li>
+    <li>Put the human <em>before</em> an expensive or irreversible step, not after it.</li>
+  </ul>
+</div>
+</main>
+</body>
+</html>

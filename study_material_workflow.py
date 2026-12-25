@@ -10,7 +10,8 @@ Shows:
 - Objectives: code reads the exam skills from exame.md, the remote agent picks the
   relevant ones by NUMBER (JSON), and code validates those numbers.
 - Summarizer: sends the subject + skills to the remote agent and gets a typed Summary back.
-- Sequential steps: Objectives -> Summarizer.
+- Human-in-the-loop: SkillReview pauses EVERY run until a person says which skills to keep.
+- Sequential steps: Objectives -> SkillReview -> Summarizer.
 - Fan-out: the summary goes to the Study page AND the Quiz writer at the same time.
 - Fan-in: the Publisher waits for both branches and gets a list of their results.
 
@@ -24,6 +25,10 @@ The dummy steps just build a string, so you can watch how messages flow. The fak
 
 Run:  uv run study_material_workflow.py "human-in-the-loop"
       (the subject is optional; without it a default subject is used)
+      The run pauses for your review: Enter = keep all, "0,2" = keep those, "none" = stop.
+      Every step is saved in .checkpoints/, so you can stop (Ctrl+C) and continue later:
+      uv run study_material_workflow.py --resume        (from the newest checkpoint)
+      uv run study_material_workflow.py --resume <id>   (from an earlier one)
 """
 
 import asyncio
@@ -36,11 +41,13 @@ from typing import Never
 
 from agent_framework import (
     Executor,
+    FileCheckpointStorage,
     Workflow,
     WorkflowBuilder,
     WorkflowContext,
     handler,
     register_checkpoint_type,
+    response_handler,
 )
 import httpx
 from agent_framework.a2a import A2AAgent
@@ -123,21 +130,29 @@ class Summary(BaseModel):
     topic: str
     key_concepts: list[str]
     gotchas: list[str]
+    sources: list[str]  # Microsoft Learn pages; the agent checked that its search returned them
 
 
 # --- Messages that travel over the edges. -------------------------------------
 @dataclass
 class StudyObjectives:
-    """What Objectives sends to the Summarizer: a typed object instead of a loose string."""
+    """What Objectives sends to SkillReview, and SkillReview (after the human) to the Summarizer."""
 
     subject: str
     skills: list[str]  # matching exam bullets, as "skill group: bullet"
+
+
+class ReviewDecision(BaseModel):
+    """The human's answer. Numbers are positions in StudyObjectives.skills, starting at 0."""
+
+    keep: list[int]  # empty = stop the run
 
 
 # Checkpoints store messages with pickle, and only rebuild ALLOWLISTED types (loading a pickle
 # can run code). The hosted agent checkpoints after every superstep, so every custom message
 # type must be registered, or the run fails at superstep 2.
 register_checkpoint_type(StudyObjectives)
+register_checkpoint_type(ReviewDecision)
 register_checkpoint_type(Summary)
 
 
@@ -205,7 +220,39 @@ class Objectives(Executor):
         await ctx.send_message(StudyObjectives(subject=subject, skills=matches))
 
 
-# --- Step 2: calls the remote summarizer agent (Learn MCP comes later). -------
+# --- Step 1b: a human checks the agent's choice before we spend more tokens on it. ---
+class SkillReview(Executor):
+    """Human-in-the-loop. Two methods, because the run STOPS between question and answer:
+
+    `ask` ends after asking; `on_decision` starts when the answer comes in, maybe hours later.
+    """
+
+    @handler
+    async def ask(self, objectives: StudyObjectives, ctx: WorkflowContext) -> None:
+        log("skill_review", "waiting for a human")
+        # Doesn't wait here! It emits a request_info event; the run then goes idle.
+        await ctx.request_info(objectives, ReviewDecision)
+
+    @response_handler
+    async def on_decision(
+        self, objectives: StudyObjectives, decision: ReviewDecision, ctx: WorkflowContext[StudyObjectives, str]
+    ) -> None:
+        # The framework hands back the original question, so we keep nothing on `self`.
+        if any(not 0 <= n < len(objectives.skills) for n in decision.keep):
+            # People make typos too. Ask again instead of guessing what they meant.
+            log("skill_review", f"unknown number in {decision.keep}, asking again")
+            await ctx.request_info(objectives, ReviewDecision)
+            return
+        if not decision.keep:
+            log("skill_review", "stopped by the human")
+            await ctx.yield_output("Stopped: no skills were approved.")  # no message sent = nothing runs after this
+            return
+        kept = [objectives.skills[n] for n in dict.fromkeys(decision.keep)]  # dict.fromkeys: no doubles
+        log("skill_review", f"human kept {len(kept)} of {len(objectives.skills)} skills")
+        await ctx.send_message(StudyObjectives(subject=objectives.subject, skills=kept))
+
+
+# --- Step 2: calls the remote summarizer agent (which searches Microsoft Learn). ---
 class Summarizer(Executor):
     """Translates between the workflow (typed messages) and the agent (text in, JSON out)."""
 
@@ -215,7 +262,7 @@ class Summarizer(Executor):
 
     @handler
     async def run(self, objectives: StudyObjectives, ctx: WorkflowContext[Summary]) -> None:
-        # Input type = what Objectives sends (StudyObjectives), or the edge doesn't match.
+        # Input type = what SkillReview sends (StudyObjectives), or the edge doesn't match.
         log("summarizer", f"summarizing {len(objectives.skills)} skills")
         skills = "\n".join(f"- {skill}" for skill in objectives.skills)
         response = await self.agent.run(f"Subject: {objectives.subject}\n\nExam skills:\n{skills}")
@@ -226,7 +273,9 @@ class Summarizer(Executor):
 
         # Text -> typed object. Wrong or cut-off JSON fails HERE, not two steps later.
         summary = Summary.model_validate_json(response.text)
-        log("summarizer", f"{len(summary.key_concepts)} concepts, {len(summary.gotchas)} gotchas")
+        log("summarizer", f"{len(summary.key_concepts)} concepts, {len(summary.gotchas)} gotchas, {len(summary.sources)} sources")
+        for url in summary.sources:
+            log("", f"- {url}")
         await ctx.send_message(summary)
 
 
@@ -278,6 +327,7 @@ def build_workflow(request: object = None) -> Workflow:
     # Executor ids show up in logs and traces, so give them readable names.
     # Keep ids and the workflow name STABLE: checkpoints are stored per id.
     objectives = Objectives(remote_agent(OBJECTIVES_AGENT, "OBJECTIVES_A2A_URL"), id="objectives")
+    skill_review = SkillReview(id="skill_review")
     summarizer = Summarizer(remote_agent(SUMMARIZER_AGENT, "SUMMARIZER_A2A_URL"), id="summarizer")
     study_page = StudyPage(id="study_page")
     quiz_writer = QuizWriter(id="quiz_writer")
@@ -286,7 +336,8 @@ def build_workflow(request: object = None) -> Workflow:
 
     return (
         WorkflowBuilder(start_executor=objectives, name="study-material")
-        .add_edge(objectives, summarizer)                          # sequential
+        .add_edge(objectives, skill_review)                        # sequential
+        .add_edge(skill_review, summarizer)                        # only after the human's answer
         .add_fan_out_edges(summarizer, [study_page, quiz_writer])  # same message to both
         .add_edge(quiz_writer, quiz_renderer)                      # branch B continues
         .add_fan_in_edges([study_page, quiz_renderer], publisher)  # wait for both ends
@@ -294,12 +345,61 @@ def build_workflow(request: object = None) -> Workflow:
     )
 
 
+def ask_in_terminal(objectives: StudyObjectives) -> ReviewDecision:
+    """The human's side when you run this script. Hosted, the caller plays this role."""
+    print(f"\nReview the skills for {objectives.subject!r}:")
+    for i, skill in enumerate(objectives.skills):
+        print(f"  {i}. {skill}")
+    while True:
+        answer = input("Keep which? (Enter = all, e.g. 0,2 = only those, none = stop) ").strip().lower()
+        if not answer:
+            return ReviewDecision(keep=list(range(len(objectives.skills))))
+        if answer == "none":
+            return ReviewDecision(keep=[])
+        try:
+            return ReviewDecision(keep=[int(n) for n in answer.split(",")])
+        except ValueError:
+            print("Please type numbers separated by commas.")
+
+
+# Next to this script, git-ignored. Only for terminal runs: the Foundry host brings its own storage.
+CHECKPOINT_DIR = Path(__file__).parent / ".checkpoints"
+
+
+async def pick_checkpoint(storage: FileCheckpointStorage, workflow_name: str) -> str:
+    """List the saved checkpoints and return the id to resume from: the one you typed, or the newest."""
+    checkpoints = sorted(await storage.list_checkpoints(workflow_name=workflow_name), key=lambda c: c.timestamp)
+    if not checkpoints:
+        sys.exit("No checkpoints yet. Start a run first.")
+    for c in checkpoints:
+        waiting = "waiting for a human" if c.pending_request_info_events else ""
+        print(f"  {c.checkpoint_id}  {c.timestamp[:19]}  superstep {c.iteration_count}  {waiting}")
+    return sys.argv[2] if len(sys.argv) > 2 else checkpoints[-1].checkpoint_id
+
+
 async def main() -> None:
-    subject = sys.argv[1] if len(sys.argv) > 1 else "multi-agent orchestration"
     workflow = build_workflow()  # one fresh workflow per run
-    result = await workflow.run(subject)
+    # Passed to run(), not to build_workflow(): the Foundry host uses that factory too, and
+    # it refuses a workflow that already has its own checkpoint storage.
+    storage = FileCheckpointStorage(CHECKPOINT_DIR)
+    if sys.argv[1:2] == ["--resume"]:
+        checkpoint_id = await pick_checkpoint(storage, workflow.name)
+        print(f"Resuming from {checkpoint_id}")
+        # No subject: it is in the checkpoint. Finished steps don't run again.
+        result = await workflow.run(checkpoint_id=checkpoint_id, checkpoint_storage=storage)
+    else:
+        subject = sys.argv[1] if len(sys.argv) > 1 else "multi-agent orchestration"
+        result = await workflow.run(subject, checkpoint_storage=storage)
+    # Paused? Answer every open question and continue the SAME workflow with run(responses=...).
+    # A loop, because SkillReview asks again after an unknown number.
+    while requests := result.get_request_info_events():
+        answers = {event.request_id: ask_in_terminal(event.data) for event in requests}
+        # The storage counts for one run() call only, so pass it again.
+        result = await workflow.run(responses=answers, checkpoint_storage=storage)
     for output in result.get_outputs():
         print("\n" + output)
+    if not result.get_outputs():
+        print("Nothing left to do: this checkpoint is from a finished run.")
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@
 .env
 .venv/
 .azure/
+.checkpoints/
 .git/
 .ruff_cache/
 __pycache__/
@@ -22,3 +23,5 @@ README.md
 .gitignore
 # Run by you, not by the agent.
 agent_identity_role.sh
+approve_ui.py
+approve.html

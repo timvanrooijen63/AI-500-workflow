@@ -2,6 +2,9 @@
 .env
 .azure/
 
+# Saved workflow runs (contain pickles)
+.checkpoints/
+
 # Python / tooling
 .venv/
 __pycache__/

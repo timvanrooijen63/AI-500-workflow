@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Study material workflow</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 700px; margin: 40px auto; padding: 0 16px; }
+  input[type=text] { font: inherit; padding: 8px; width: 60%; }
+  button { font: inherit; padding: 8px 16px; }
+  label { display: block; margin: 10px 0; }
+  pre { white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<h1>Study material workflow</h1>
+
+<form id="start">
+  <input type="text" id="subject" aria-label="Study subject" value="human-in-the-loop" required>
+  <button>Start</button>
+</form>
+
+<p id="status" role="status"></p>
+
+<form id="review" hidden>
+  <h2>Which skills should we keep?</h2>
+  <div id="skills"></div>
+  <button id="approve">Approve</button>
+  <button type="button" id="stop">Stop</button>
+</form>
+
+<pre id="result"></pre>
+
+<script>
+const $ = id => document.getElementById(id);
+let ids;  // which paused run we are answering
+
+async function send(path, data, message) {
+  $("status").textContent = message;
+  $("result").textContent = "";
+  $("review").hidden = true;
+  document.querySelectorAll("button").forEach(b => b.disabled = true);
+  let reply;
+  try {
+    const response = await fetch(path, {
+      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(data)});
+    reply = await response.json();
+  } catch (error) {
+    reply = {error: "approve_ui.py did not answer: " + error.message};
+  }
+  document.querySelectorAll("button").forEach(b => b.disabled = false);
+
+  if (reply.error) {
+    $("status").textContent = "Something went wrong";
+    $("result").textContent = reply.error;
+  } else if (reply.skills) {
+    showReview(reply);
+  } else {
+    $("status").textContent = "Done";
+    $("result").textContent = reply.result;
+  }
+}
+
+function showReview(reply) {
+  ids = reply.ids;
+  $("status").textContent = "Paused: waiting for you";
+  $("skills").replaceChildren(...reply.skills.map((skill, i) => {
+    const label = document.createElement("label");
+    const box = document.createElement("input");
+    box.type = "checkbox"; box.value = i; box.checked = true;
+    label.append(box, " " + skill);  // added as text, never as HTML
+    return label;
+  }));
+  $("review").hidden = false;
+}
+
+$("start").onsubmit = event => {
+  event.preventDefault();
+  send("/start", {subject: $("subject").value}, "The objectives agent is picking skills...");
+};
+$("review").onsubmit = event => {
+  event.preventDefault();
+  const keep = [...document.querySelectorAll("#skills input:checked")].map(box => Number(box.value));
+  if (!keep.length) { $("status").textContent = "Tick at least one skill, or click Stop"; return; }
+  send("/approve", {ids, keep}, "Approved. Writing the study material...");
+};
+$("stop").onclick = () => send("/approve", {ids, keep: []}, "Stopping...");
+</script>
+</body>
+</html>

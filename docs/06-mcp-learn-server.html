@@ -38,19 +38,67 @@
   <li>Why it fits us: only official docs, so less noise and fewer outdated blog answers than general web search.</li>
 </ul>
 
+<h2>Who does what</h2>
+<div class="table-wrap"><table>
+  <tr><th>Role</th><th>In our app</th><th>Job</th></tr>
+  <tr><td><strong>MCP server</strong></td><td>learn.microsoft.com/api/mcp</td><td><strong>Exposes</strong> tools</td></tr>
+  <tr><td><strong>MCP client</strong></td><td><code>MCPStreamableHTTPTool</code> in our agent</td><td>Lists the tools and calls them</td></tr>
+  <tr><td><strong>Model</strong></td><td>Claude</td><td>Chooses a tool and its arguments</td></tr>
+</table></div>
+<p>Restaurant: the server is the kitchen with a menu, the client is the waiter, Claude is the guest who orders. The class name is confusing: <code>MCPStreamableHTTPTool</code> is not one tool, but a <em>connection</em> that can hold many. To Claude, an MCP tool looks like any other function tool.</p>
+
 <h2>Two ways to connect (both exist in Agent Framework)</h2>
 <pre><code># A: our process is the MCP client
 learn = MCPStreamableHTTPTool(name="learn", url="https://learn.microsoft.com/api/mcp")
 
 # B: Anthropic's service is the MCP client (server must be publicly reachable)
 learn = AnthropicClient.get_mcp_tool(name="learn", url="https://learn.microsoft.com/api/mcp")</code></pre>
-<p>Which to choose is an open design question: A gives us visibility (we see every tool call in our traces). B is less code and fewer round trips through our container.</p>
-<p class="muted">Endpoint, transport, auth and tool names: learn.microsoft.com/training/support/mcp and /mcp-developer-reference. Both classes: installed package source (<code>agent_framework/_mcp.py</code>, <code>agent_framework_anthropic/_chat_client.py</code>). Not yet tested by us.</p>
+<p><strong>We chose A</strong>: every tool call runs in our process, so we can log it, limit it and handle its errors. B is less code and fewer round trips through our container.</p>
+
+<h2>Our code (<code>agents/summarizer/summarizer_agent.py</code>)</h2>
+<pre><code>learn = MCPStreamableHTTPTool(
+    name="learn", url=LEARN_MCP_URL,
+    allowed_tools=["microsoft_docs_search"],   # least privilege
+    load_prompts=False)
+client = AnthropicClient(..., function_invocation_configuration={"max_function_calls": MAX_SEARCHES})
+
+async with create_agent() as agent:            # opens and closes the MCP connection
+    response = await agent.run(...)
+answer = response.messages[-1].text            # NOT response.text</code></pre>
+
+<h2>The loop inside <code>agent.run()</code></h2>
+<svg viewBox="0 0 720 130" role="img" aria-label="Inside agent.run: Claude reasons and asks for a tool, our process runs the search, the result goes back to Claude, and this repeats until Claude answers without asking for a tool.">
+  <defs><marker id="l" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="arrow"/></marker></defs>
+  <rect x="20" y="35" width="170" height="60" rx="8" class="hub"/><text x="34" y="60" class="title">Claude</text><text x="34" y="80" class="muted">reason</text>
+  <rect x="330" y="35" width="170" height="60" rx="8" class="box"/><text x="344" y="60" class="title">Our process</text><text x="344" y="80" class="muted">act: run the search</text>
+  <path d="M190 52 L328 52" class="line" marker-end="url(#l)"/><text x="205" y="44" class="muted">"search for X"</text>
+  <path d="M330 80 L192 80" class="line" marker-end="url(#l)"/><text x="205" y="98" class="muted">results (observe)</text>
+  <path d="M105 95 L105 118 L560 118" class="line" marker-end="url(#l)"/><text x="570" y="122">no tool request: done</text>
+</svg>
+<p>That one line runs the whole <strong>reason → act → observe</strong> loop (the idea behind ReAct). Our first test was one line of code, but two calls to Claude and two searches. Claude remembers nothing between rounds: the framework sends the whole conversation again, so each round costs more input tokens. Claude never contacts Learn itself.</p>
+<ul>
+  <li><strong>Inside the agent</strong>, Claude decides the next step. <strong>Between steps</strong>, our workflow's edges decide.</li>
+</ul>
+
+<h2>What we learned</h2>
+<ul>
+  <li><strong>Lesson: tools mean several messages.</strong> <code>response.text</code> joins the text of all of them, so "Let me search..." before a tool call would break our JSON. We send only the last message.</li>
+  <li><strong>Lesson: limit the loop.</strong> The default is 40 model rounds and no cap on tool calls. One search returned about 24,000 characters, and all of it becomes input tokens. <code>max_function_calls</code> is a <em>soft</em> cap: it is checked after each batch of parallel calls, so one big batch can go over it (<code>agent_framework/_tools.py</code>).</li>
+  <li><strong>Lesson: a tool is a dependency.</strong> With the MCP server unreachable, the agent failed at connect (<code>ToolException</code>) and gave no answer. We have no fallback yet.</li>
+</ul>
+
+<h2>Sources: Claude claims, code checks</h2>
+<pre><code>found = found_urls(messages)      # contentUrl from the real tool results
+sources = [url for url in claimed if url in found]</code></pre>
+<p>Structured output guarantees the <em>shape</em> (a list of strings), not that the strings are <em>true</em>. So code drops every link that no search returned. What this does <strong>not</strong> prove: that the page really supports the claim. That needs an evaluation (groundedness).</p>
+<div class="note"><strong>Changing a contract: deploy order matters.</strong> We tested both mixes. New agent + old workflow works: the extra field is ignored. Old agent + new workflow fails with a <code>ValidationError</code>: <code>sources</code> is missing. So deploy the agent (producer) first, then the workflow (consumer).</div>
+<p class="muted">Endpoint, transport, auth and tool names: learn.microsoft.com/training/support/mcp and /mcp-developer-reference. Both classes: installed package source (<code>agent_framework/_mcp.py</code>, <code>agent_framework_anthropic/_chat_client.py</code>). A is tested locally (Dec 2026): 2 and 3 searches in two runs, about 12-13 s per summary. B is not tested by us.</p>
 
 <div class="exam">
   <p><strong>Exam gotchas</strong></p>
   <ul>
     <li>MCP standardizes <strong>agent → tool</strong>. A2A standardizes <strong>agent → agent</strong>. Know which protocol fits which connection.</li>
+    <li>Fixed, auditable steps: workflow. Number of steps not known in advance: agent loop. You can combine them, as we do.</li>
     <li>Tool results are untrusted input: validate them and think about prompt injection from fetched pages ("tool result validation" and the guardrails on tool responses).</li>
     <li>Plan for a fallback when the MCP server is down or slow (tool error handling).</li>
     <li>Production MCP servers you build yourself can run on Azure Functions or behind API Management (both on the study guide).</li>

@@ -90,7 +90,7 @@ services:
             skills:
                 - id: summarize-subject
                   name: Summarize a study subject
-                  description: Given a subject and exam skills, returns JSON {topic, key_concepts, gotchas}.
+                  description: Given a subject and exam skills, returns JSON {topic, key_concepts, gotchas, sources}.
         uses:
             - ai-project
     study-material-workflow:

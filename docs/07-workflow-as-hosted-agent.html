@@ -35,7 +35,7 @@
 <ul>
   <li><code>ResponsesHostServer(workflow=..., parse_response=...)</code> hosts a native workflow, with no need to turn it into an agent first.</li>
   <li><strong>Factory, not a single instance</strong>: build a fresh workflow per request. A workflow keeps state while it runs, and one instance must never serve two users. Keep the workflow name and executor IDs stable so checkpoints can be restored.</li>
-  <li><code>parse_response</code> maps the incoming Responses request to a <code>WorkflowTurn(input=...)</code>. For us, that input is the subject string.</li>
+  <li><code>parse_response</code> maps the incoming Responses request to a <code>WorkflowTurn(input=...)</code>. For us, that input is the subject string, or the answer to a paused run (<a href="13-human-in-the-loop.html">page 13</a>).</li>
   <li><code>agent=workflow.as_agent()</code> still works but is <strong>deprecated</strong> for hosting.</li>
 </ul>
 

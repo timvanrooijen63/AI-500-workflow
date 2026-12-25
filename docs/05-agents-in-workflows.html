@@ -46,7 +46,7 @@ class Summary(BaseModel):
     topic: str
     key_concepts: list[str]
     gotchas: list[str]
-    # sources: comes with the MCP step; without search, Claude would invent links
+    sources: list[str]      # real links from Microsoft Learn, checked by code
 
 # proposed, not built yet
 
