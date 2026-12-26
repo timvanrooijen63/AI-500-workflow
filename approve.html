@@ -22,6 +22,7 @@
 </form>
 
 <p id="status" role="status"></p>
+<p id="trace" hidden>Trace ID: <code id="trace-id"></code><br><small>Search for it in Foundry, under Traces.</small></p>
 
 <form id="review" hidden>
   <h2>Which skills should we keep?</h2>
@@ -40,6 +41,7 @@ async function send(path, data, message) {
   $("status").textContent = message;
   $("result").textContent = "";
   $("review").hidden = true;
+  if (path === "/start") $("trace").hidden = true;  // new run, new trace ID
   document.querySelectorAll("button").forEach(b => b.disabled = true);
   let reply;
   try {
@@ -51,6 +53,10 @@ async function send(path, data, message) {
   }
   document.querySelectorAll("button").forEach(b => b.disabled = false);
 
+  if (reply.trace_id) {  // the same ID for start and approve
+    $("trace-id").textContent = reply.trace_id;
+    $("trace").hidden = false;
+  }
   if (reply.error) {
     $("status").textContent = "Something went wrong";
     $("result").textContent = reply.error;

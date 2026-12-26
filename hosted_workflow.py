@@ -6,6 +6,7 @@ Shows:
 - The factory (build_workflow) gives every request a fresh workflow, so users never share state.
 - parse_response turns the incoming Responses request into a workflow turn: a NEW run (text)
   or the human's ANSWER to a paused run (function_call_output).
+- Tracing across agents: every call to another agent carries our trace ID (traceparent header).
 
 Locally:  uv run hosted_workflow.py         (serves on http://localhost:8088)
 Test:     curl -s localhost:8088/responses -H 'Content-Type: application/json' \
@@ -19,7 +20,10 @@ Answer it with a second request (all ids come from the first response):
 In Foundry this file is the entry point (see azure.yaml).
 """
 
+from functools import partial
+
 from agent_framework_foundry_hosting import HostedResponseRequest, ResponsesHostServer, WorkflowTurn
+from azure.ai.agentserver.core import configure_observability
 from dotenv import load_dotenv
 
 from common import setting
@@ -44,6 +48,12 @@ def main() -> None:
     server = ResponsesHostServer(
         workflow=build_workflow,  # the factory, NOT build_workflow(): the host calls it per request
         parse_response=to_turn,
+        # The host joins the caller's trace by itself, but doesn't pass it on: tracing of outgoing
+        # httpx calls is off by default. A2AAgent uses httpx, so without this every agent starts
+        # its own trace. Everything else keeps the host's defaults (export to Application Insights).
+        configure_observability=partial(
+            configure_observability, instrumentation_options={"httpx": {"enabled": True}}
+        ),
     )
     server.run()
 

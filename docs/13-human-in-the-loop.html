@@ -86,7 +86,7 @@ while requests := result.get_request_info_events():      # paused?
 <p>A person never types that JSON. An app shows the question and sends the answer. Ours is <code>uv run approve_ui.py</code>, then <code>http://localhost:8000</code>. In production this could be your own web app, or a Teams card with buttons.</p>
 <ul>
   <li><strong>The token stays in the script.</strong> The browser never sees it.</li>
-  <li><strong>The page remembers three ids</strong> of the paused run. Refresh and they are gone. A real app stores them in a database, checks <em>who</em> may approve, and logs the decision.</li>
+  <li><strong>The page remembers the ids</strong> of the paused run, plus its trace ID (<a href="15-observability.html">page 15</a>). Refresh and they are gone. A real app stores them in a database, checks <em>who</em> may approve, and logs the decision.</li>
   <li><strong><code>azd ai agent invoke</code> can start a run, but not answer it.</strong> It sends everything as text, even a JSON file given with <code>-f</code> (seen in the request it sends, azd 1.41.0, <code>--local</code>).</li>
 </ul>
 

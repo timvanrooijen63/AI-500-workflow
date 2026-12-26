@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Observability</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+<nav><a href="index.html">← Workflows</a></nav>
+<h1>15 · Observability in Foundry agents</h1>
+<p class="lead">Can you see what your agents did, what it cost, and whether the answer was any good? Exam area: "Evaluate, optimize, and monitor multi-agent solutions" (20–25%).</p>
+
+<h2>The idea</h2>
+<p><strong>Analogy:</strong> a parcel with a tracking number. Every depot scans the same number, so you can see the whole trip. If one depot sticks on a new number, you lose the parcel. The tracking number is the <strong>trace ID</strong>; every scan is a <strong>span</strong>.</p>
+<p>Foundry observability has three parts:</p>
+<table>
+  <tr><th>Part</th><th>Question it answers</th><th>Example</th></tr>
+  <tr><td><strong>Tracing</strong></td><td>What happened in <em>this</em> run?</td><td>The summarizer took 9 s because it searched four times</td></tr>
+  <tr><td><strong>Monitoring</strong></td><td>How are <em>all</em> runs doing?</td><td>Success rate fell to 91% today</td></tr>
+  <tr><td><strong>Evaluation</strong></td><td>Was the answer <em>good</em>?</td><td>Task adherence fails since the new prompt</td></tr>
+</table>
+<p>An agent can return HTTP 200, fast, with a wrong answer. Only evaluation catches that.</p>
+
+<h2>One trace across agents</h2>
+<svg viewBox="0 0 720 290" role="img" aria-label="The workflow sends a traceparent header with each A2A call to objectives-agent and summarizer-agent. All three send their spans to one Application Insights resource, which feeds the Foundry Traces and Monitor tabs.">
+  <defs><marker id="o" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="arrow"/></marker></defs>
+  <rect x="20" y="50" width="190" height="60" rx="8" class="hub"/><text x="34" y="76" class="title">study-material-workflow</text><text x="34" y="96" class="muted">trace 34b1…</text>
+  <rect x="500" y="15" width="200" height="54" rx="8" class="box"/><text x="514" y="38" class="title">objectives-agent</text><text x="514" y="57" class="muted">trace 34b1…</text>
+  <rect x="500" y="95" width="200" height="54" rx="8" class="box"/><text x="514" y="118" class="title">summarizer-agent</text><text x="514" y="137" class="muted">trace 34b1…</text>
+  <path d="M210 70 L498 42" class="line" marker-end="url(#o)"/>
+  <path d="M210 92 L498 120" class="line" marker-end="url(#o)"/>
+  <text x="262" y="42" class="muted">traceparent: 00-34b1…-…-01</text>
+  <text x="262" y="130" class="muted">traceparent: 00-34b1…-…-01</text>
+  <rect x="20" y="215" width="330" height="55" rx="8" class="warnbox"/><text x="36" y="238" class="title">Application Insights</text><text x="36" y="257" class="muted">stores all spans, joined on the trace ID</text>
+  <rect x="460" y="215" width="240" height="55" rx="8" class="box"/><text x="474" y="238" class="title">Foundry portal</text><text x="474" y="257" class="muted">Traces tab and Monitor tab</text>
+  <path d="M110 110 L110 213" class="dash" marker-end="url(#o)"/><text x="120" y="172" class="muted">spans (OpenTelemetry)</text>
+  <path d="M600 149 L600 180 L310 180 L310 213" class="dash" marker-end="url(#o)"/>
+  <path d="M350 242 L458 242" class="line" marker-end="url(#o)"/>
+</svg>
+<table>
+  <tr><th>Word</th><th>Meaning</th></tr>
+  <tr><td>Trace</td><td>The whole journey of one request</td></tr>
+  <tr><td>Span</td><td>One step in it: start, end, attributes, and a parent span</td></tr>
+  <tr><td>Attribute</td><td>A key and value on a span, such as <code>gen_ai.usage.input_tokens</code></td></tr>
+  <tr><td>Semantic conventions</td><td>Agreed names (<code>gen_ai.*</code>), so every tool can read every framework</td></tr>
+  <tr><td>Exporter</td><td>Sends spans to storage: Application Insights, or any OTLP backend</td></tr>
+  <tr><td><code>traceparent</code></td><td>W3C header that carries the trace ID to the next service: <code>version-traceid-parentspanid-flags</code></td></tr>
+  <tr><td>Baggage</td><td>W3C header for extra values that travel along</td></tr>
+</table>
+
+<h2>How our app keeps one trace</h2>
+<p>A trace normally covers <strong>one HTTP request</strong>. Our run has two, because a person approves the skills in between (<a href="13-human-in-the-loop.html">page 13</a>). So the trace ID has to survive two things:</p>
+<table>
+  <tr><th>Hop</th><th>Who passes the trace ID on</th></tr>
+  <tr><td>Workflow → agents</td><td><code>hosted_workflow.py</code>: tracing of outgoing <code>httpx</code> calls is on</td></tr>
+  <tr><td>Start → approval</td><td><code>approve_ui.py</code>: sends the same <code>traceparent</code> with both requests</td></tr>
+</table>
+<p><strong>1. Workflow to agents.</strong> The Foundry host joins the caller's trace by itself, but tracing of outgoing <code>httpx</code> calls is off by default. <code>A2AAgent</code> uses <code>httpx</code>, so we switch it on:</p>
+<pre><code>server = ResponsesHostServer(
+    workflow=build_workflow,
+    parse_response=to_turn,
+    configure_observability=partial(
+        configure_observability, instrumentation_options={"httpx": {"enabled": True}}
+    ),
+)</code></pre>
+<p><strong>2. Start to approval.</strong> The page's server picks the trace ID when a run starts and sends it again with the answer:</p>
+<pre><code>def new_traceparent() -> str:
+    return f"00-{secrets.token_hex(16)}-{secrets.token_hex(8)}-01"
+
+headers = {"traceparent": traceparent}   # same value for /start and /approve</code></pre>
+<p>The approval page shows the trace ID of each run, also when a run fails. Search for it in Foundry's <strong>Traces</strong> tab to see the workflow, <code>objectives-agent</code> and <code>summarizer-agent</code> together.</p>
+<ul>
+  <li><strong>The agents need nothing.</strong> Their host reads <code>traceparent</code> and joins the trace.</li>
+  <li><strong>Foundry's gateway</strong> lets <code>traceparent</code>, <code>tracestate</code> and <code>baggage</code> through. Other custom headers are dropped, unless they start with <code>x-client-</code>.</li>
+  <li><strong>Another caller</strong> has to do the same as <code>approve_ui.py</code>. Without a <code>traceparent</code>, the start and the approval each get their own trace.</li>
+  <li><strong>MCP is different:</strong> Agent Framework puts the trace context in <code>params._meta</code> of each <code>tools/call</code>. That works when our process opens the connection (<code>MCPStreamableHTTPTool</code>), not for provider-hosted MCP.</li>
+</ul>
+
+<h2>Turning it on</h2>
+<ol>
+  <li>Connect an <strong>Application Insights</strong> resource to the Foundry project. Tracing is <strong>off</strong> until you do; afterwards it covers all agents in the project.</li>
+  <li>Give viewers the <strong>Log Analytics Reader</strong> role on it. Access to the Foundry project alone isn't enough.</li>
+  <li>Run the agent, wait a few minutes, and open the <strong>Traces</strong> tab.</li>
+</ol>
+<table>
+  <tr><th></th><th>Server-side</th><th>Client-side</th></tr>
+  <tr><td>Who makes the spans</td><td>Foundry and the hosted agent package</td><td>Your own code, with OpenTelemetry</td></tr>
+  <tr><td>Code changes</td><td>None</td><td>Yes</td></tr>
+  <tr><td>Use it for</td><td>The starting point</td><td>Your own logic around the agent call</td></tr>
+</table>
+<ul>
+  <li><strong>Hosted agents:</strong> Foundry injects <code>APPLICATIONINSIGHTS_CONNECTION_STRING</code>. The name is reserved, so don't set it yourself in <code>azure.yaml</code>.</li>
+  <li><strong>Agents outside Foundry:</strong> register them as an <em>external agent</em> and send their OpenTelemetry data to the same Application Insights.</li>
+  <li><strong>Local:</strong> the Foundry Toolkit in VS Code has a local trace collector. No Azure needed.</li>
+  <li><strong>Status:</strong> tracing is GA for prompt, hosted and external agents, and in preview for Foundry <em>workflow agents</em>. Our workflow runs as a <em>hosted</em> agent.</li>
+</ul>
+
+<h2>Spans you will see</h2>
+<table>
+  <tr><th>Span</th><th>From</th><th>Tells you</th></tr>
+  <tr><td><code>invoke_workflow</code></td><td>Workflow</td><td>The whole run</td></tr>
+  <tr><td><code>executor.process {id}</code></td><td>Workflow</td><td>Which step was slow or failed</td></tr>
+  <tr><td><code>edge_group.process</code>, <code>message.send</code></td><td>Workflow</td><td>Whether a message was delivered: coordination between agents</td></tr>
+  <tr><td><code>invoke_agent {name}</code></td><td>Agent</td><td>One agent run, with its tokens</td></tr>
+  <tr><td><code>chat {model}</code></td><td>Agent</td><td>One model call</td></tr>
+  <tr><td><code>execute_tool {name}</code></td><td>Agent</td><td>One tool call</td></tr>
+</table>
+<p>Metrics: <code>gen_ai.client.operation.duration</code>, <code>gen_ai.client.token.usage</code> and <code>agent_framework.function.invocation.duration</code>.</p>
+
+<h2>Prompts and privacy</h2>
+<div class="note"><strong>Watch the defaults.</strong> Agent Framework on its own does <em>not</em> record prompts and answers (<code>ENABLE_SENSITIVE_DATA=false</code>). The Foundry <em>host</em> does, unless you set <code>OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=false</code>.</div>
+<ul>
+  <li>That setting covers only spans from <em>your</em> code. Spans made by Foundry itself can still contain the content.</li>
+  <li>To limit <em>who can read</em> it: route the content to its own table (<code>AppGenAIContent</code>), set that table to <strong>Protected</strong>, and grant <strong>Privileged Monitoring Data Reader</strong>.</li>
+  <li>Never put secrets in prompts, tool arguments or span attributes. Redact personal data <em>before</em> it reaches telemetry.</li>
+</ul>
+
+<h2>Finding things</h2>
+<table>
+  <tr><th>I want to…</th><th>Use</th></tr>
+  <tr><td>Step through one run</td><td>Foundry <strong>Traces</strong> tab: search by trace ID or response ID. Shows the last 90 days</td></tr>
+  <tr><td>See trends for one agent</td><td>Foundry <strong>Monitor</strong> tab</td></tr>
+  <tr><td>See all agents in all projects</td><td>Foundry <strong>Control Plane</strong>: Manage → Operations</td></tr>
+  <tr><td>Find recurring problems across many traces</td><td><strong>Insights</strong>: groups failures, hallucinations and token spikes</td></tr>
+  <tr><td>Ask my own question</td><td><strong>KQL</strong> in Application Insights</td></tr>
+  <tr><td>See why a container won't start</td><td><code>azd ai agent monitor --type system</code></td></tr>
+  <tr><td>Follow the live console output</td><td><code>azd ai agent monitor --follow</code></td></tr>
+</table>
+<p>In Application Insights the trace ID is called <code>operation_Id</code>. Spans are in <code>requests</code> and <code>dependencies</code>. The table called <code>traces</code> holds <strong>logs</strong>, not traces.</p>
+<pre><code>// One run, all agents, in order (without the A2A library's internal spans)
+union requests, dependencies
+| where operation_Id == "&lt;trace id&gt;"
+| where name !startswith "a2a."
+| project timestamp, cloud_RoleName, name, duration, success
+| order by timestamp asc
+
+// Which agents share a trace?
+union requests, dependencies
+| summarize agents = make_set(cloud_RoleName), start = min(timestamp) by operation_Id
+| order by start desc
+| take 5
+
+// Tokens per agent
+dependencies
+| where name startswith "chat "
+| summarize calls  = count(),
+            input  = sum(toint(customDimensions["gen_ai.usage.input_tokens"])),
+            output = sum(toint(customDimensions["gen_ai.usage.output_tokens"])) by cloud_RoleName</code></pre>
+<p>Count tokens on the <code>chat</code> spans. A hosted agent has two <code>invoke_agent</code> spans per run (one from the host, one from the agent), so adding those up counts tokens twice.</p>
+
+<h2>Monitoring: what to watch</h2>
+<table>
+  <tr><th>Signal</th><th>Investigate when</th><th>Usual suspects</th></tr>
+  <tr><td>Run success rate</td><td>Below 95%</td><td>Failed runs, tool errors</td></tr>
+  <tr><td>Latency</td><td>Above 10 s</td><td>Throttling, slow tools, network</td></tr>
+  <tr><td>Token usage</td><td>A sudden rise</td><td>Long prompts, tool loops, growing history</td></tr>
+  <tr><td>Evaluation scores</td><td>A downward trend</td><td>Drift, a new prompt or model</td></tr>
+  <tr><td>Red teaming</td><td>Any failed scan</td><td>A safety or security gap</td></tr>
+</table>
+<p>The numbers are Microsoft's rules of thumb for the dashboard, not hard limits. Alerts on latency, tokens, scores and red teaming can be set in the Monitor settings (preview) or with Azure Monitor alerts.</p>
+
+<h2>Evaluation: is it still good?</h2>
+<table>
+  <tr><th>When</th><th>What</th><th>Catches</th></tr>
+  <tr><td>Before release</td><td>Test dataset, in CI/CD as a quality gate</td><td>Regressions from your own change</td></tr>
+  <tr><td><strong>Continuous</strong></td><td>Scores live answers as they complete, up to a maximum per hour</td><td>Problems with real users' questions</td></tr>
+  <tr><td><strong>Scheduled</strong></td><td>Fixed questions, or recent traces, on a timer</td><td>Drift: same question, different quality</td></tr>
+  <tr><td>Red teaming</td><td>Simulated attacks</td><td>Safety and security gaps</td></tr>
+  <tr><td>Human evaluation</td><td>Reviewers fill in a template</td><td>What a judge model misses</td></tr>
+</table>
+<p>Agent evaluators come in two kinds:</p>
+<ul>
+  <li><strong>System</strong> (the end result): Task Completion, Task Adherence, Intent Resolution, Task Navigation Efficiency. In a multi-agent system, use these on the orchestrator or the final agent.</li>
+  <li><strong>Process</strong> (each step): Tool Selection, Tool Input Accuracy, Tool Call Accuracy, Tool Call Success, Tool Output Utilization.</li>
+</ul>
+<p>AI-assisted evaluators need a <strong>judge model</strong>, so evaluation costs tokens too. Continuous and scheduled evaluation also need the project's managed identity to have the <strong>Foundry User</strong> role.</p>
+
+<h2>Cost and tokens</h2>
+<table>
+  <tr><th>Need</th><th>Use</th></tr>
+  <tr><td>Alert or block at a budget, in real time</td><td>Foundry <strong>cost controls</strong> (preview): per project, agent, model deployment or session. Blocked = <code>429</code></td></tr>
+  <tr><td>Limit tokens at a gateway</td><td>API Management <code>llm-token-limit</code>: over the rate = <code>429</code>, over the quota = <code>403</code></td></tr>
+  <tr><td>Token numbers per team or app</td><td>API Management <code>llm-emit-token-metric</code> → Application Insights</td></tr>
+  <tr><td>Chargeback and the real bill</td><td>Azure Cost Management, by tag. Hours behind, so not for blocking</td></tr>
+  <tr><td>Stop an agent that keeps looping</td><td>Limits in Agent Framework: <code>max_iterations</code> (model round trips) and <code>max_function_calls</code> (tool calls)</td></tr>
+</table>
+<p>Our agents call Claude directly with an Anthropic key. That traffic doesn't pass through Foundry's model endpoint, so check the Anthropic Console for its cost.</p>
+<p>Telemetry costs money as well: you pay for volume and retention. <strong>Sampling</strong> keeps a part of the traces. The Foundry host keeps 100% by default, unless you set <code>OTEL_TRACES_SAMPLER</code>.</p>
+
+<h2>From signal to action</h2>
+<table>
+  <tr><th>Failure</th><th>How you detect it</th><th>Remediation</th></tr>
+  <tr><td>Short hiccup or <code>429</code></td><td>Failed dependency spans</td><td>Retry with backoff</td></tr>
+  <tr><td>A remote agent is down</td><td>Errors on one agent's spans</td><td>Circuit breaker, fallback answer</td></tr>
+  <tr><td>Crash halfway</td><td>A run without an end</td><td>Resume from a checkpoint (<a href="14-checkpoints.html">page 14</a>)</td></tr>
+  <tr><td>Quality drops after a release</td><td>Evaluation scores per agent version</td><td>Roll back to the previous version</td></tr>
+  <tr><td>Tool loop</td><td>Many <code>execute_tool</code> spans, token spike</td><td>Iteration limit, better tool description</td></tr>
+</table>
+<p><strong>Replay for debugging:</strong> a model can answer differently next time, so a trace ID alone doesn't let you reproduce a run. Also keep the inputs, tool results, and the prompt, model and agent versions.</p>
+
+<div class="exam">
+  <p><strong>Exam gotchas</strong></p>
+  <ul>
+    <li>"Follow one request across several agents" → distributed tracing with OpenTelemetry and W3C Trace Context. One hop that doesn't pass <code>traceparent</code> on breaks the chain.</li>
+    <li>"No traces visible" → first check that Application Insights is connected. "Authorization error" → <strong>Log Analytics Reader</strong>. Protected tables → <strong>Privileged Monitoring Data Reader</strong>.</li>
+    <li>Trace ID = one request, unless the caller sends the same <code>traceparent</code> again. Conversation ID = a whole dialogue, usually many traces.</li>
+    <li>Same questions on a timer → <strong>scheduled</strong> evaluation (drift). Live traffic → <strong>continuous</strong> evaluation.</li>
+    <li>Wrong tool or wrong parameters → a <strong>process</strong> evaluator. Wrong end result → a <strong>system</strong> evaluator.</li>
+    <li>Must <em>block</em> spending → cost controls or API Management. Azure Cost Management reports afterwards.</li>
+    <li><code>llm-token-limit</code> enforces. <code>llm-emit-token-metric</code> only measures.</li>
+    <li>The 90 days is what the Foundry portal shows. Retention itself is set in Application Insights / Log Analytics.</li>
+    <li>Latency and success rate don't say anything about quality. You need evaluation for that.</li>
+  </ul>
+</div>
+
+<h2>Sources</h2>
+<p class="muted">Verified Dec 2026 with agentserver-core 2.4.0b1 and core 1.27.0: the trace ID through the workflow and the approval (local, with faked agents), through Foundry's gateway to both deployed agents, and the KQL queries on our Application Insights. The "From signal to action" table and the replay advice are general engineering practice.</p>
+<ul>
+  <li><a href="https://learn.microsoft.com/en-us/azure/foundry/concepts/observability">Observability in generative AI</a></li>
+  <li><a href="https://learn.microsoft.com/en-us/azure/foundry/observability/concepts/trace-agent-concept">Agent tracing overview</a> and <a href="https://learn.microsoft.com/en-us/azure/foundry/observability/how-to/trace-agent-setup">setup</a></li>
+  <li><a href="https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/hosted-agent-contract">Hosted agent contract</a> (which headers get through)</li>
+  <li><a href="https://learn.microsoft.com/en-us/azure/foundry/observability/how-to/traces-sensitive-content">Restrict access to sensitive content</a></li>
+  <li><a href="https://learn.microsoft.com/en-us/azure/foundry/observability/how-to/how-to-monitor-agents-dashboard">Monitoring dashboard</a> and <a href="https://learn.microsoft.com/en-us/azure/foundry/control-plane/monitoring-across-fleet">fleet monitoring</a></li>
+  <li><a href="https://learn.microsoft.com/en-us/azure/foundry/observability/how-to/continuous-scheduled-evaluation">Continuous and scheduled evaluation</a>, <a href="https://learn.microsoft.com/en-us/azure/foundry/concepts/evaluation-evaluators/agent-evaluators">agent evaluators</a></li>
+  <li><a href="https://learn.microsoft.com/en-us/azure/foundry/concepts/cost-controls">Cost controls</a>, <a href="https://learn.microsoft.com/en-us/azure/foundry/control-plane/how-to-enforce-limits-models">token limits</a></li>
+  <li><a href="https://learn.microsoft.com/en-us/agent-framework/agents/observability">Agent Framework observability</a> and <a href="https://learn.microsoft.com/en-us/agent-framework/workflows/observability">workflow spans</a></li>
+</ul>
+</main>
+</body>
+</html>

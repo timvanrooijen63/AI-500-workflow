@@ -91,9 +91,9 @@ Every important concept gets a short explainer in `docs/`. This is how I study.
 | `agents/summarizer/summarizer_agent.py` | Summarizer agent, self-contained: instructions, `Summary` (in `default_options`), Learn MCP search tool, `create_agent()`, and `main()` to host it over A2A. |
 | `agents/summarizer/requirements.txt` | What Foundry installs for the summarizer agent (copy of the root export) |
 | `common.py` | `setting()` helper for the workflow files (agents have their own copy) |
-| `hosted_workflow.py` | Entry point: serves the workflow as a Foundry hosted agent (`ResponsesHostServer`); `to_turn` accepts a new subject or the answer to a paused run |
+| `hosted_workflow.py` | Entry point: serves the workflow as a Foundry hosted agent (`ResponsesHostServer`); `to_turn` accepts a new subject or the answer to a paused run; passes the trace ID on to the agents |
 | `.checkpoints/` | Saved terminal runs for `--resume` (created by the script, git-ignored, safe to delete) |
-| `approve_ui.py` | Local web page (:8000) to start the hosted workflow and approve the skills; holds the Azure token, calls the Responses endpoint |
+| `approve_ui.py` | Local web page (:8000) to start the hosted workflow and approve the skills; holds the Azure token, calls the Responses endpoint, gives each run one trace ID |
 | `approve.html` | The page `approve_ui.py` serves: subject, checkboxes, Approve/Stop |
 | `azure.yaml` | azd config: deploys `objectives-agent`, `summarizer-agent` and `study-material-workflow` to the existing Foundry project |
 | `agent_identity_role.sh` | Creates custom role "Foundry Agent User Identity Impersonation" and assigns it to each agent's identity (you run it) |
@@ -129,4 +129,8 @@ Add a row for every new file.
   - [x] 8.2 approval page (`approve_ui.py` + `approve.html`; tested against the local host with faked agents)
   - [ ] 8.3 deploy, then test the page against Foundry
 - [x] Step 9: checkpoints in the terminal script (`--resume`, `docs/14-checkpoints.html`; tested locally with faked agents)
+- [ ] Step 10: observability (`docs/15-observability.html`)
+  - [x] 10.1 explainer page, Application Insights connected
+  - [x] 10.2 one trace ID for the whole run: `httpx` tracing in `hosted_workflow.py`, same `traceparent` on start and approve in `approve_ui.py`
+  - [ ] 10.3 deploy `study-material-workflow`
 - [ ] Later: agents as workflow steps, routing patterns, run the workflow as a hosted agent, deploy
