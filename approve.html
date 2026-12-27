@@ -31,6 +31,13 @@
   <button type="button" id="stop">Stop</button>
 </form>
 
+<section id="summary" hidden>
+  <h2 id="topic"></h2>
+  <h3>Key concepts</h3><ul id="concepts"></ul>
+  <h3>Gotchas</h3><ul id="gotchas"></ul>
+  <h3>Sources</h3><ul id="sources"></ul>
+</section>
+
 <pre id="result"></pre>
 
 <script>
@@ -41,31 +48,60 @@ async function send(path, data, message) {
   $("status").textContent = message;
   $("result").textContent = "";
   $("review").hidden = true;
+  $("summary").hidden = true;
   if (path === "/start") $("trace").hidden = true;  // new run, new trace ID
   document.querySelectorAll("button").forEach(b => b.disabled = true);
-  let reply;
   try {
     const response = await fetch(path, {
       method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(data)});
-    reply = await response.json();
+    if (!response.ok) throw new Error("HTTP " + response.status);
+    // Not response.json(): that waits for the end. Read piece by piece instead.
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = "";
+    while (true) {
+      const {value, done} = await reader.read();
+      if (done) break;
+      buffer += value;
+      const lines = buffer.split("\n");
+      buffer = lines.pop();  // a piece can end halfway a line: keep the rest for the next piece
+      lines.forEach(line => show(JSON.parse(line)));
+    }
   } catch (error) {
-    reply = {error: "approve_ui.py did not answer: " + error.message};
+    show({error: "Lost contact with approve_ui.py: " + error.message});
   }
   document.querySelectorAll("button").forEach(b => b.disabled = false);
+}
 
-  if (reply.trace_id) {  // the same ID for start and approve
-    $("trace-id").textContent = reply.trace_id;
+// One update from the stream. Each one has its own place on the page.
+function show(update) {
+  if (update.trace_id) {  // the same ID for start and approve
+    $("trace-id").textContent = update.trace_id;
     $("trace").hidden = false;
-  }
-  if (reply.error) {
+  } else if (update.error) {
     $("status").textContent = "Something went wrong";
-    $("result").textContent = reply.error;
-  } else if (reply.skills) {
-    showReview(reply);
-  } else {
+    $("result").textContent = update.error;
+  } else if (update.skills) {
+    showReview(update);
+  } else if (update.summary) {
+    $("status").textContent = "Summary ready. Making the study page and quiz...";
+    showSummary(update.summary);
+  } else if (update.result) {
     $("status").textContent = "Done";
-    $("result").textContent = reply.result;
+    $("result").textContent = update.result;
   }
+}
+
+function showSummary(summary) {
+  const fill = (id, items) => $(id).replaceChildren(...items.map(item => {
+    const li = document.createElement("li");
+    li.append(item);  // added as text, never as HTML
+    return li;
+  }));
+  $("topic").textContent = summary.topic;
+  fill("concepts", summary.key_concepts);
+  fill("gotchas", summary.gotchas);
+  fill("sources", summary.sources);
+  $("summary").hidden = false;
 }
 
 function showReview(reply) {

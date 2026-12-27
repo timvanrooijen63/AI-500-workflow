@@ -14,6 +14,7 @@ Shows:
 - Sequential steps: Objectives -> SkillReview -> Summarizer.
 - Fan-out: the summary goes to the Study page AND the Quiz writer at the same time.
 - Fan-in: the Publisher waits for both branches and gets a list of their results.
+- Intermediate output: the Summarizer also shows its Summary to the caller, before the run is done.
 
 Needs FOUNDRY_PROJECT_ENDPOINT in .env and `az login` (the calls to the agents use your
 Azure identity; in Foundry they use the workflow's own agent identity).
@@ -261,7 +262,7 @@ class Summarizer(Executor):
         self.agent = agent
 
     @handler
-    async def run(self, objectives: StudyObjectives, ctx: WorkflowContext[Summary]) -> None:
+    async def run(self, objectives: StudyObjectives, ctx: WorkflowContext[Summary, Summary]) -> None:
         # Input type = what SkillReview sends (StudyObjectives), or the edge doesn't match.
         log("summarizer", f"summarizing {len(objectives.skills)} skills")
         skills = "\n".join(f"- {skill}" for skill in objectives.skills)
@@ -276,6 +277,9 @@ class Summarizer(Executor):
         log("summarizer", f"{len(summary.key_concepts)} concepts, {len(summary.gotchas)} gotchas, {len(summary.sources)} sources")
         for url in summary.sources:
             log("", f"- {url}")
+        # Two different doors: yield_output goes to the CALLER (a streaming client sees it as soon
+        # as this superstep is done), send_message goes to the NEXT executors.
+        await ctx.yield_output(summary)
         await ctx.send_message(summary)
 
 
@@ -335,7 +339,14 @@ def build_workflow(request: object = None) -> Workflow:
     publisher = Publisher(id="publisher")
 
     return (
-        WorkflowBuilder(start_executor=objectives, name="study-material")
+        WorkflowBuilder(
+            start_executor=objectives,
+            name="study-material",
+            # Final results. skill_review is here for its "Stopped" message: once you choose
+            # outputs yourself, the yields of every executor you don't list are hidden.
+            output_from=[publisher, skill_review],
+            intermediate_output_from=[summarizer],  # progress for the caller, not the end result
+        )
         .add_edge(objectives, skill_review)                        # sequential
         .add_edge(skill_review, summarizer)                        # only after the human's answer
         .add_fan_out_edges(summarizer, [study_page, quiz_writer])  # same message to both

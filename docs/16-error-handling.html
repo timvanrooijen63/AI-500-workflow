@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Error handling</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+<nav><a href="index.html">← Workflows</a></nav>
+<h1>16 · Error handling: retry, validation, fallback</h1>
+<p class="lead">What happens when a tool, a model or another agent fails? Exam skills: "Design tool error-handling and fallback mechanisms", "Implement tool result validation and quality checks" and "Design middleware for reusable capabilities (logging, authorization, exception handling)".</p>
+
+<h2>The idea</h2>
+<p><strong>Analogy:</strong> you call a shop and the line is busy. You redial a few times (<strong>retry</strong>), but not all day (<strong>limit</strong>). If nobody answers, you try something else (<strong>fallback</strong>). If someone answers but talks nonsense, you don't write it down (<strong>validation</strong>). If the shop has been closed all week, you stop calling for a while (<strong>circuit breaker</strong>).</p>
+<p>First ask what kind of error it is:</p>
+<table>
+  <tr><th>Kind</th><th>Example</th><th>What to do</th></tr>
+  <tr><td><strong>Transient</strong> (goes away by itself)</td><td>503, 429, timeout, lost connection</td><td>Retry with backoff</td></tr>
+  <tr><td><strong>Permanent</strong></td><td>400, 401, 403, 404</td><td>Don't retry. Fix the request or the access</td></tr>
+  <tr><td><strong>Wrong tool arguments</strong></td><td>The model forgot a field</td><td>Give the error to the model, so it can correct itself</td></tr>
+  <tr><td><strong>Bad tool result</strong></td><td>The call succeeds, but returns an error page</td><td>Validate before the model sees it</td></tr>
+  <tr><td><strong>Bad model output</strong></td><td>Cut-off JSON, invented link</td><td>Validate in code, then drop it, ask again or fail</td></tr>
+  <tr><td><strong>Long outage</strong></td><td>Service down for an hour</td><td>Fallback, circuit breaker</td></tr>
+  <tr><td><strong>Crash</strong></td><td>The process stops halfway</td><td>Resume from a checkpoint (<a href="14-checkpoints.html">page 14</a>)</td></tr>
+</table>
+
+<h2>What the framework does on its own</h2>
+<p>We measured this before adding our middleware. The two "Learn search" rows are now fixed in the summarizer.</p>
+<table>
+  <tr><th>Failure</th><th>Attempts</th><th>Result</th></tr>
+  <tr><td>Claude API: 429</td><td>3 (Anthropic SDK default)</td><td>Recovers, or the request fails</td></tr>
+  <tr><td>Claude API: 400</td><td>1</td><td>The request fails. Correct: it's permanent</td></tr>
+  <tr><td>Learn search: 503</td><td>1</td><td>Claude sees <code>Error: Function failed.</code> and may answer without sources</td></tr>
+  <tr><td>Learn search: 200, but with an HTML error page</td><td>1</td><td>Claude gets the HTML as if it were a search result</td></tr>
+  <tr><td>Learn down at connect</td><td>1</td><td>The request fails before Claude is called</td></tr>
+  <tr><td>Workflow → agent (A2A): 503</td><td>1</td><td><code>A2AClientError</code>, the run fails. A terminal run can <code>--resume</code></td></tr>
+</table>
+<div class="note"><strong>The dangerous one is the third.</strong> Every search failed, and the run still looked successful. The only sign is an empty <code>sources</code> list. A silent failure is worse than a loud one.</div>
+<p>If Claude keeps searching, the framework stops after 3 failed rounds in a row (<code>max_consecutive_errors_per_request</code>). Each round is an extra model call, so "let the model retry" costs tokens. A retry in code doesn't.</p>
+
+<h2>Middleware: one wrapper around every tool call</h2>
+<p>Agent Framework has three kinds. <strong>Analogy:</strong> a restaurant. Agent middleware is the front door (once per visit), chat middleware is each talk with the waiter, function middleware is each dish the kitchen makes.</p>
+<table>
+  <tr><th>Kind</th><th>Runs</th><th>Pick it for</th></tr>
+  <tr><td><code>AgentMiddleware</code></td><td>Once per <code>agent.run()</code></td><td>Checking the input or the final answer, a last fallback answer</td></tr>
+  <tr><td><code>ChatMiddleware</code></td><td>Every model call</td><td>Logging prompts, counting tokens, switching to a backup model</td></tr>
+  <tr><td><strong><code>FunctionMiddleware</code></strong></td><td>Every tool call</td><td><strong>Tool retry, validation and fallback</strong>, authorization, caching results</td></tr>
+</table>
+<p>We counted it in the summarizer:</p>
+<table>
+  <tr><th></th><th>Agent</th><th>Chat</th><th>Function</th></tr>
+  <tr><td>Run with 1 search</td><td>1</td><td>2</td><td>1</td></tr>
+  <tr><td>Run with 3 searches, one at a time</td><td>1</td><td>4</td><td>3</td></tr>
+</table>
+<p>Chat is one higher than function, because Claude needs a last call to write the answer.</p>
+<ul>
+  <li><strong>How to pick:</strong> choose the smallest wrapper around the thing that fails. A retry in agent middleware repeats the <em>whole</em> run, with all its model calls and searches. In function middleware it repeats one search.</li>
+  <li><strong>Per agent, not per workflow.</strong> Each hosted agent has its own middleware. For the workflow as a whole, use executors.</li>
+  <li><strong>Streaming changes agent and chat middleware</strong>, not function middleware (<a href="17-streaming.html">page 17</a>).</li>
+</ul>
+<p>Our problem is a failing tool, so we use function middleware:</p>
+<svg viewBox="0 0 720 270" role="img" aria-label="Claude asks for a search. The call goes through ToolFallback, RetryTools and ValidateResults to the search tool, which calls Microsoft Learn. A bad result counts as a failed attempt, so RetryTools tries again. When all attempts fail, ToolFallback gives Claude a clear message.">
+  <defs><marker id="e" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="arrow"/></marker></defs>
+  <rect x="10" y="102" width="108" height="56" rx="8" class="box"/><text x="22" y="126" class="title">Claude</text><text x="22" y="145" class="muted">wants a search</text>
+  <rect x="150" y="12" width="430" height="240" rx="10" class="warnbox"/><text x="166" y="34" class="title">1 · ToolFallback</text><text x="166" y="240" class="muted">all attempts failed → a clear message for Claude</text>
+  <rect x="185" y="46" width="380" height="172" rx="10" class="hub"/><text x="201" y="68" class="title">2 · RetryTools</text><text x="201" y="206" class="muted">failed → wait 1 s, 2 s → again (max 3)</text>
+  <rect x="220" y="80" width="330" height="104" rx="10" class="box"/><text x="236" y="101" class="title">3 · ValidateResults</text><text x="236" y="172" class="muted">bad result → counts as a failed attempt</text>
+  <rect x="420" y="108" width="115" height="44" rx="8" class="hub"/><text x="432" y="127" class="title">search tool</text><text x="432" y="143" class="muted">timeout per try</text>
+  <rect x="620" y="102" width="92" height="56" rx="8" class="box"/><text x="632" y="126" class="title">Microsoft</text><text x="632" y="145" class="title">Learn</text>
+  <path d="M118 130 L418 130" class="line" marker-end="url(#e)"/>
+  <path d="M535 130 L618 130" class="line" marker-end="url(#e)"/>
+</svg>
+
+<h2>Our design</h2>
+<p>The code is in <code>agents/summarizer/tool_errors.py</code>.</p>
+<p>Three small classes, each with one job. They know nothing about Learn or summaries, so any agent can use them.</p>
+<pre><code>class RetryTools(FunctionMiddleware):
+    """Repeat a failed tool call, but only for tools that are safe to repeat."""
+
+    def __init__(self, safe_tools: set[str], attempts: int = 3, base_delay: float = 1.0):
+        self.safe_tools, self.attempts, self.base_delay = safe_tools, attempts, base_delay
+
+    async def process(self, context, call_next):
+        attempts = self.attempts if context.function.name in self.safe_tools else 1
+        for attempt in range(1, attempts + 1):
+            try:
+                await call_next()               # runs the tool; it fills context.result
+                return
+            except ToolExecutionException:
+                print(f"{context.function.name}: attempt {attempt}/{attempts} failed", flush=True)
+                if attempt == attempts:
+                    raise                       # give up: ToolFallback takes over
+            # Backoff (1 s, 2 s) + jitter, so many agents don't all retry at the same moment.
+            jitter = random.uniform(0, self.base_delay / 2)
+            await asyncio.sleep(self.base_delay * 2 ** (attempt - 1) + jitter)
+
+
+class ValidateResults(FunctionMiddleware):
+    """Check a tool result BEFORE the model sees it. A bad result counts as a failed call."""
+
+    def __init__(self, checks: dict[str, Callable[[str], str | None]]):   # tool name -> check
+        self.checks = checks
+
+    async def process(self, context, call_next):
+        await call_next()
+        check = self.checks.get(context.function.name)
+        if check is None:
+            return
+        result = context.result                 # text, or a list of content items (MCP)
+        text = result if isinstance(result, str) else "".join(c.text or "" for c in result)
+        try:
+            replacement = check(text)
+        except ValueError as error:             # Pydantic's ValidationError is a ValueError
+            print(f"{context.function.name}: invalid result", flush=True)
+            raise ToolExecutionException("Invalid tool result") from error   # RetryTools sees this
+        if replacement is not None:
+            context.result = replacement
+
+
+class ToolFallback(FunctionMiddleware):
+    """Tell the model what to do when a tool stays down."""
+
+    def __init__(self, messages: dict[str, str]):   # tool name -> message
+        self.messages = messages
+
+    async def process(self, context, call_next):
+        try:
+            await call_next()
+        except ToolExecutionException:
+            if context.function.name not in self.messages:
+                raise
+            print(f"{context.function.name}: using the fallback", flush=True)
+            context.result = self.messages[context.function.name]</code></pre>
+<p>The agent only adds its own policy:</p>
+<pre><code>SEARCH = "microsoft_docs_search"
+SEARCH_DOWN = (
+    "Search is unavailable. Do not search again. Use the results you already have. "
+    "If you have none, answer from your own knowledge and return an empty sources list."
+)
+
+Agent(
+    ...,
+    middleware=[                                # first = outermost
+        ToolFallback({SEARCH: SEARCH_DOWN}),
+        RetryTools(safe_tools={SEARCH}),
+        ValidateResults({SEARCH: check_search}),   # last = closest to the tool
+    ],
+)</code></pre>
+<p>Why it looks like this:</p>
+<ul>
+  <li><strong>An allowlist of safe tools.</strong> Searching twice is harmless. Sending an email twice is not. A new tool gets no retry until someone decides it's safe.</li>
+  <li><strong>Order matters.</strong> Validation must be <em>inside</em> the retry, and the fallback <em>outside</em> it. We tested both mistakes: each time the tool was called once instead of three times, without any warning.</li>
+  <li><strong>Retry on every tool error.</strong> We'd rather skip permanent errors, but the framework hides the status code: 503 and 429 look the same. That's acceptable for a read-only tool with a low limit.</li>
+  <li><strong>Fallbacks must be visible.</strong> We log it, and <code>sources</code> stays empty, so the reader can see that nothing was looked up.</li>
+</ul>
+
+<h2>Validating tool results</h2>
+<p>A tool can succeed and still return rubbish. HTTP 200 only says that <em>something</em> came back. The summarizer describes what a good result looks like:</p>
+<pre><code>class SearchResult(BaseModel):
+    title: str
+    content: Annotated[str, Field(min_length=1)]
+    contentUrl: Annotated[str, Field(pattern=r"^https://learn\.microsoft\.com/")]
+
+class SearchResults(BaseModel):
+    results: list[SearchResult]
+
+def check_search(text: str) -&gt; str | None:
+    """None = fine. A string = give Claude this instead. ValueError = bad result, retry."""
+    if not SearchResults.model_validate_json(text).results:
+        return "No results. Try one search with different words."
+    return None</code></pre>
+<p>Three outcomes, because not every disappointing result is an error:</p>
+<table>
+  <tr><th>Result</th><th>Meaning</th><th>What happens</th></tr>
+  <tr><td>Valid</td><td>Right shape, real text, trusted site</td><td>Goes to Claude unchanged</td></tr>
+  <tr><td>Empty list</td><td>The search worked but found nothing</td><td>No retry: the same question gives the same answer. Claude is told to use other words</td></tr>
+  <tr><td>Invalid</td><td>HTML, missing field, empty text, other website</td><td>Retry, then fallback</td></tr>
+</table>
+<p>There are several levels of checking, from cheap to expensive:</p>
+<table>
+  <tr><th>Level</th><th>Question</th><th>In our app</th></tr>
+  <tr><td>1 · Shape</td><td>Is it the JSON we expect?</td><td>Pydantic, in <code>check_search()</code></td></tr>
+  <tr><td>2 · Values</td><td>Do the values make sense? Is the source trusted?</td><td>Non-empty text and the Learn URL, in <code>check_search()</code></td></tr>
+  <tr><td>3 · Relevance</td><td>Does it answer the question?</td><td>Not checked in code. The instructions tell Claude to leave out unsupported facts</td></tr>
+  <tr><td>4 · Use</td><td>Did the model stick to the result?</td><td>Links only: <code>check_sources()</code></td></tr>
+</table>
+<div class="note"><strong>Valid is not the same as relevant.</strong> We searched the real Learn server for <code>zzqxj vvkwp qqqq</code> and got 10 neat results, all valid. Checking relevance takes a score from the search service, a reranker or a judge model, and those cost time or tokens.</div>
+<ul>
+  <li><strong>We're strict:</strong> one bad item rejects the whole result. Dropping only the bad item keeps more, but can hide a problem.</li>
+  <li><strong>Validation doesn't stop prompt injection.</strong> A valid result can still contain "ignore your instructions". The trusted-site check lowers the risk. The instruction to treat results as reference material, and giving the agent few tools, help too.</li>
+  <li><strong>Only for tools that are safe to repeat.</strong> For a payment, a strange answer doesn't mean the payment failed. Check its status instead of retrying.</li>
+</ul>
+
+<h2>Can all agents share it?</h2>
+<p>The <strong>code</strong>, yes. The <strong>policy</strong> (which tools, how often, which checks, which message) belongs to each agent. Sharing the file is harder, because Foundry uploads only the agent's own folder (<code>project: agents/summarizer</code>). An import from the repo root works locally and breaks after deploy.</p>
+<table>
+  <tr><th>Option</th><th>Good</th><th>Bad</th></tr>
+  <tr><td><strong>A · A copy per agent folder</strong></td><td>Simple, agents stay independent</td><td>Copies can drift apart</td></tr>
+  <tr><td><strong>B · Own Python package</strong> (private feed, such as Azure Artifacts)</td><td>One source, with versions</td><td>A feed, a release process, and access to it during the Foundry build</td></tr>
+  <tr><td><strong>C · Gateway</strong> (API Management)</td><td>Any language, one policy for everyone</td><td>Extra service and cost. Sees HTTP, not agent logic</td></tr>
+</table>
+<p><strong>Our choice: A, in its own file</strong> (<code>agents/summarizer/tool_errors.py</code>). Only the summarizer has tools. On <code>objectives-agent</code> this middleware would never run. When a second agent gets tools, copy the file. With many agents or teams, move to B.</p>
+
+<h2>What this middleware does not cover</h2>
+<table>
+  <tr><th>Failure</th><th>Why not</th><th>Where to solve it</th></tr>
+  <tr><td>Learn down at connect</td><td>No tool call has started yet</td><td>Around <code>async with create_agent()</code>: retry, then run without the tool</td></tr>
+  <tr><td>Claude API errors</td><td>Not a tool</td><td>The SDK already retries (<code>max_retries</code>)</td></tr>
+  <tr><td>Workflow → agent</td><td>Happens in the workflow, not in an agent</td><td>In the executor, or resume from a checkpoint</td></tr>
+  <tr><td>Bad model output</td><td>It comes after the tool calls</td><td>Pydantic and <code>check_sources()</code></td></tr>
+</table>
+
+<h2>Timeouts: the inner ones must fit in the outer one</h2>
+<p>The workflow waits <strong>120 s</strong> for an agent. An MCP call may take <strong>30 s</strong> by default. Three attempts plus waiting is about 94 s for <em>one</em> search, before Claude has written anything. We set <code>request_timeout=10</code> on the MCP tool, so it's about 34 s.</p>
+<p><strong>Retries multiply.</strong> Three attempts in the workflow × three in the agent = nine calls to a service that is already struggling. Retry in one layer, close to the failure.</p>
+
+<h2>Circuit breaker</h2>
+<p>A retry expects the call to work soon. A circuit breaker expects it to <em>fail</em>, and stops calling for a while.</p>
+<table>
+  <tr><th>State</th><th>What happens</th></tr>
+  <tr><td><strong>Closed</strong></td><td>Normal: calls go through, failures are counted</td></tr>
+  <tr><td><strong>Open</strong></td><td>Too many failures: calls fail immediately</td></tr>
+  <tr><td><strong>Half-open</strong></td><td>After a pause, a few test calls. Success → closed, failure → open</td></tr>
+</table>
+<p>We don't build one. It has to remember failures <em>between</em> requests, and we create a fresh agent per request. In production, API Management has one built in for backends, next to its <code>retry</code> policy.</p>
+
+<h2>In a multi-agent workflow</h2>
+<ul>
+  <li><strong>Errors spread.</strong> Validate an agent's answer before the next agent uses it.</li>
+  <li><strong>Decide per step:</strong> is it required (stop the run) or optional (continue without it)? A summary is required. A quiz could be optional.</li>
+  <li><strong>Fan-in waits for every branch.</strong> An optional branch must send a "failed" message, or the join never runs (<a href="08-study-material-workflow.html">page 8</a>).</li>
+  <li><strong>A person can be the fallback</strong>, for example when an agent isn't sure (<a href="13-human-in-the-loop.html">page 13</a>).</li>
+  <li><strong>Watch it:</strong> count retries and fallbacks. A rising number is an early warning (<a href="15-observability.html">page 15</a>).</li>
+  <li><strong>Don't leak details.</strong> <code>include_detailed_errors</code> is off by default, because exception text can contain sensitive data and it goes to the model.</li>
+</ul>
+
+<div class="exam">
+  <p><strong>Exam gotchas</strong></p>
+  <ul>
+    <li>Short hiccup → <strong>retry</strong> with exponential backoff and jitter. Service stays down → <strong>circuit breaker</strong>. Still need an answer → <strong>fallback</strong>.</li>
+    <li>429 with a <code>Retry-After</code> header → wait that long, not your own backoff time.</li>
+    <li>Tool that changes something (payment, email) → only retry if it's <strong>idempotent</strong>, for example with an idempotency key.</li>
+    <li>Tool returns 200 with wrong data → <strong>result validation</strong>. A retry on status codes alone never notices it.</li>
+    <li>Schema validation checks the <em>shape</em>. "Is it relevant or true?" needs a quality check: relevance score, groundedness evaluation or a person.</li>
+    <li>Validate twice: the tool result before the model reads it, and the model's answer before the next agent reads it.</li>
+    <li>Once per request → <strong>agent</strong> middleware. Every model call → <strong>chat</strong>. Every tool call → <strong>function</strong>.</li>
+    <li>Same behaviour around every tool → <strong>function middleware</strong>, not a try/except in each tool.</li>
+    <li>Same policy for many apps or languages → <strong>API Management</strong>.</li>
+    <li>In function middleware, a normal exception becomes a tool error and the agent continues. To really stop the run, raise <code>MiddlewareFailure</code>. <code>MiddlewareTermination</code> stops the tool loop gracefully.</li>
+    <li>Retry repeats one call. A checkpoint continues a run. A fallback changes the answer.</li>
+  </ul>
+</div>
+
+<h2>Sources</h2>
+<p class="muted">Tested locally (Dec 2026, core 1.27.0, anthropic 2.20.0) with the real summarizer code against fake Claude and Learn servers: the "on its own" table (except <code>--resume</code>, see page 14), how often each kind of middleware runs, all three of our classes, both wrong orders, the three validation outcomes, a tool that isn't on the safe list, and a timeout. Tested against the real Learn server: the result shape and the nonsense search. Read in the source: the 30 s default and the <code>Middleware…</code> exceptions. Calculated: the 94 s and 34 s. Not tested: anything in Foundry, and API Management.</p>
+<ul>
+  <li><a href="https://learn.microsoft.com/azure/well-architected/design-guides/handle-transient-faults">Handling transient faults</a> and <a href="https://learn.microsoft.com/azure/architecture/patterns/circuit-breaker">Circuit Breaker pattern</a></li>
+  <li><a href="https://learn.microsoft.com/agent-framework/journey/adding-middleware">Agent Framework: adding middleware</a> and <a href="https://learn.microsoft.com/agent-framework/concepts/agents/middleware/exception-handling">exception handling</a></li>
+  <li><a href="https://learn.microsoft.com/azure/architecture/ai-ml/guide/ai-agent-design-patterns#implementation-considerations">AI agent orchestration patterns: reliability</a></li>
+  <li>API Management: <a href="https://learn.microsoft.com/azure/api-management/retry-policy">retry policy</a> and <a href="https://learn.microsoft.com/azure/api-management/backends#circuit-breaker">backend circuit breaker</a></li>
+</ul>
+</main>
+</body>
+</html>

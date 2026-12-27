@@ -89,12 +89,13 @@ Every important concept gets a short explainer in `docs/`. This is how I study.
 | `agents/objectives/objectives_agent.py` | Objectives agent, self-contained: instructions, `SkillSelection` (in `default_options`), `create_agent()`, and `main()` to host it on its own over A2A (`A2AAgentServerHost` + `ObjectivesExecutor`) |
 | `agents/objectives/requirements.txt` | What Foundry installs for the objectives agent (copy of the root export) |
 | `agents/summarizer/summarizer_agent.py` | Summarizer agent, self-contained: instructions, `Summary` (in `default_options`), Learn MCP search tool, `create_agent()`, and `main()` to host it over A2A. |
+| `agents/summarizer/tool_errors.py` | Function middleware for tools: `ToolFallback`, `RetryTools`, `ValidateResults` (reusable; the policy is in `summarizer_agent.py`) |
 | `agents/summarizer/requirements.txt` | What Foundry installs for the summarizer agent (copy of the root export) |
 | `common.py` | `setting()` helper for the workflow files (agents have their own copy) |
 | `hosted_workflow.py` | Entry point: serves the workflow as a Foundry hosted agent (`ResponsesHostServer`); `to_turn` accepts a new subject or the answer to a paused run; passes the trace ID on to the agents |
 | `.checkpoints/` | Saved terminal runs for `--resume` (created by the script, git-ignored, safe to delete) |
-| `approve_ui.py` | Local web page (:8000) to start the hosted workflow and approve the skills; holds the Azure token, calls the Responses endpoint, gives each run one trace ID |
-| `approve.html` | The page `approve_ui.py` serves: subject, checkboxes, Approve/Stop |
+| `approve_ui.py` | Local web page (:8000) to start the hosted workflow and approve the skills; holds the Azure token, calls the Responses endpoint with streaming and passes each update on, gives each run one trace ID |
+| `approve.html` | The page `approve_ui.py` serves: subject, checkboxes, Approve/Stop; shows the summary as soon as it streams in |
 | `azure.yaml` | azd config: deploys `objectives-agent`, `summarizer-agent` and `study-material-workflow` to the existing Foundry project |
 | `agent_identity_role.sh` | Creates custom role "Foundry Agent User Identity Impersonation" and assigns it to each agent's identity (you run it) |
 | `.agentignore` | Files NOT uploaded on deploy (keeps `exame.md`, skips `.env`, `docs/`, `agents/`, uv files) |
@@ -133,4 +134,15 @@ Add a row for every new file.
   - [x] 10.1 explainer page, Application Insights connected
   - [x] 10.2 one trace ID for the whole run: `httpx` tracing in `hosted_workflow.py`, same `traceparent` on start and approve in `approve_ui.py`
   - [ ] 10.3 deploy `study-material-workflow`
+- [ ] Step 11: error handling (`docs/16-error-handling.html`)
+  - [x] 11.1 explainer page + middleware design (prototype tested against fake servers)
+  - [x] 11.2 `RetryTools` + `ToolFallback` in `agents/summarizer/tool_errors.py`
+  - [x] 11.3 `ValidateResults` + `check_search` (tool result validation)
+  - [ ] 11.4 Learn down at connect (= 7.3c)
+- [x] Step 12: streaming vs non-streaming, explainer only (`docs/17-streaming.html`; examples tested with a fake model)
+- [ ] Step 13: stream the workflow's results per step (`docs/18-workflow-streaming.html`)
+  - [x] 13.1 Summarizer yields its `Summary` as intermediate output (tested locally with faked agents)
+  - [x] 13.2 `approve_ui.py` asks for a stream and passes it on, one JSON object per line
+  - [x] 13.3 `approve.html` shows each result as it arrives (13.2 + 13.3 tested in a browser with faked agents)
+  - [ ] 13.4 deploy, then test streaming through Foundry
 - [ ] Later: agents as workflow steps, routing patterns, run the workflow as a hosted agent, deploy

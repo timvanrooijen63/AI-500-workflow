@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Streaming vs non-streaming</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+<nav><a href="index.html">← Workflows</a></nav>
+<h1>17 · Streaming vs non-streaming</h1>
+<p class="lead">Get the answer in one piece, or while it's being written? The choice also changes how middleware must work. Exam skill: "Design middleware for reusable capabilities (logging, authorization, exception handling)".</p>
+
+<h2>The idea</h2>
+<p><strong>Analogy:</strong> non-streaming is a meal delivered in one box. Streaming is a sushi belt: you start eating at the first plate, while the kitchen is still cooking.</p>
+<svg viewBox="0 0 720 210" role="img" aria-label="Two timelines. Non-streaming: call_next takes the whole time, then the full answer arrives. Streaming: call_next returns immediately, then chunks arrive one by one, and the final answer is complete at the same moment as without streaming.">
+  <defs><marker id="s" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="arrow"/></marker></defs>
+  <text x="10" y="22" class="title">Non-streaming</text>
+  <rect x="130" y="34" width="390" height="36" rx="8" class="box"/><text x="146" y="57">call_next() waits for the model</text>
+  <rect x="530" y="34" width="180" height="36" rx="8" class="hub"/><text x="546" y="57" class="title">whole answer</text>
+  <text x="10" y="110" class="title">Streaming</text>
+  <rect x="10" y="122" width="110" height="36" rx="8" class="warnbox"/><text x="22" y="145">call_next()</text>
+  <rect x="220" y="122" width="90" height="36" rx="8" class="hub"/><text x="236" y="145">"Hello "</text>
+  <rect x="320" y="122" width="90" height="36" rx="8" class="hub"/><text x="336" y="145">"from "</text>
+  <rect x="420" y="122" width="90" height="36" rx="8" class="hub"/><text x="436" y="145">"Claude"</text>
+  <rect x="530" y="122" width="180" height="36" rx="8" class="box"/><text x="546" y="145">stream finished</text>
+  <text x="10" y="176" class="muted">returns at once, no text yet</text>
+  <path d="M10 194 L708 194" class="line" marker-end="url(#s)"/><text x="664" y="186" class="muted">time</text>
+</svg>
+<p>Streaming doesn't make the model faster. The <em>first</em> words arrive sooner, the last ones at about the same time.</p>
+<pre><code># Non-streaming: wait, then get an AgentResponse
+response = await agent.run("What is RAG?")
+print(response.text)
+
+# Streaming: no await. You get a ResponseStream and read it yourself
+stream = agent.run("What is RAG?", stream=True)
+async for update in stream:
+    print(update.text, end="", flush=True)
+response = await stream.get_final_response()   # the complete answer, if you need it too</code></pre>
+
+<h2>Which one?</h2>
+<table>
+  <tr><th>Situation</th><th>Pick</th><th>Why</th></tr>
+  <tr><td>A person reads along (chat)</td><td><strong>Streaming</strong></td><td>It feels faster</td></tr>
+  <tr><td>Code reads the answer (JSON, next agent)</td><td><strong>Non-streaming</strong></td><td>Half a JSON object can't be parsed</td></tr>
+  <tr><td>The answer must be checked before anyone sees it</td><td><strong>Non-streaming</strong>, or streaming with a buffer</td><td>You can't take back text that was already shown</td></tr>
+</table>
+
+<h2>In our app: non-streaming</h2>
+<p>The agents answer with JSON for the next step, so both call <code>agent.run()</code> without <code>stream=True</code>:</p>
+<pre><code># agents/summarizer/summarizer_agent.py
+response = await agent.run(context.get_user_input())
+summary = Summary.model_validate_json(response.messages[-1].text)   # needs the WHOLE answer
+answer = check_sources(summary, response.messages)</code></pre>
+<p>The A2A connection could stream too (<a href="11-a2a-endpoint.html">page 11</a>), but our agent cards don't offer it.</p>
+
+<h2>Middleware: one class, two handlers</h2>
+<p>With streaming, <code>await call_next()</code> returns <em>before</em> there is any text. The belt is installed, but still empty. So you can't inspect the answer there. You place an inspector on the belt: a <strong>hook</strong>, a function the framework calls later.</p>
+<pre><code>class AnswerTimer(AgentMiddleware):
+    """Log how long the complete answer took, in both modes."""
+
+    async def process(self, context, call_next):
+        start = time.perf_counter()
+
+        def report(response):
+            print(f"done after {time.perf_counter() - start:.1f} s: {len(response.text)} characters")
+            return response
+
+        if context.stream:                                     # streaming handler
+            context.stream_result_transforms.append(report)    # runs when the stream ends
+            await call_next()
+        else:                                                  # non-streaming handler
+            await call_next()
+            context.result = report(context.result)            # the answer is already here</code></pre>
+<p>This is a tested example, not part of our app. The shared work sits in one function, so the two handlers can't drift apart. The hooks you can register before <code>call_next()</code>:</p>
+<table>
+  <tr><th>On <code>context</code></th><th>Runs</th><th>Use it for</th></tr>
+  <tr><td><code>stream_update_transforms</code></td><td>For every chunk</td><td>Time to first text, changing chunks</td></tr>
+  <tr><td><code>stream_update_gates_before</code></td><td>For every chunk</td><td>Blocking one chunk: raise an error</td></tr>
+  <tr><td><code>stream_result_transforms</code></td><td>Once, on the complete answer</td><td>Logging, counting tokens</td></tr>
+  <tr><td><code>stream_result_gates_after</code></td><td>Once, on the complete answer</td><td>Blocking: raise an error to refuse it</td></tr>
+  <tr><td><code>stream_buffer_updates = True</code></td><td>(a setting)</td><td>Hold all chunks until every check has passed</td></tr>
+</table>
+
+<h2>Which middleware needs both?</h2>
+<table>
+  <tr><th>Kind</th><th>Two handlers?</th><th>Why</th></tr>
+  <tr><td><code>AgentMiddleware</code></td><td><strong>Yes</strong>, if it looks at the result</td><td><code>context.result</code> is an <code>AgentResponse</code> or a <code>ResponseStream</code></td></tr>
+  <tr><td><code>ChatMiddleware</code></td><td><strong>Yes</strong>, if it looks at the result</td><td>Same, with a <code>ChatResponse</code></td></tr>
+  <tr><td><code>FunctionMiddleware</code></td><td><strong>No</strong></td><td>A tool result arrives in one piece in both modes. There is no <code>context.stream</code></td></tr>
+</table>
+<p>So <code>RetryTools</code>, <code>ValidateResults</code> and <code>ToolFallback</code> (<a href="16-error-handling.html">page 16</a>) don't need a second handler. Middleware that only looks at the <em>input</em> doesn't either: it's finished before <code>call_next()</code>.</p>
+
+<h2>What goes wrong with streaming</h2>
+<table>
+  <tr><th>You write</th><th>Non-streaming</th><th>Streaming</th></tr>
+  <tr><td><code>context.result.text</code> after <code>call_next()</code></td><td>Works</td><td><code>AttributeError</code></td></tr>
+  <tr><td>A timer around <code>call_next()</code></td><td>0.3 s, correct</td><td>0.0 s, <strong>wrong without any error</strong></td></tr>
+  <tr><td><code>try/except</code> around <code>call_next()</code></td><td>Catches a model error</td><td>Misses it. The error reaches the caller, after part of the text</td></tr>
+  <tr><td>Changing the final answer</td><td>The caller gets the new text</td><td>The caller has already seen the old chunks</td></tr>
+  <tr><td>A check on the final answer</td><td>Blocks it</td><td>Too late, unless you buffer</td></tr>
+</table>
+<ul>
+  <li><strong>Retry is harder.</strong> If the stream breaks halfway, the reader already has half an answer. Starting over shows the beginning twice.</li>
+  <li><strong>A caller can stop early.</strong> When we stopped after the first chunk, the result hook never ran. Don't rely on it for billing or audit logs. Learn advises <code>async with stream:</code>, so the stream is closed properly.</li>
+</ul>
+
+<h2>Can I check the output and still stream?</h2>
+<p>Often, yes. It depends on what the check must do:</p>
+<table>
+  <tr><th>The check</th><th>Live text?</th><th>How</th></tr>
+  <tr><td><strong>Only watches</strong> (log, count tokens)</td><td>Yes</td><td><code>stream_result_transforms</code>, at the end</td></tr>
+  <tr><td><strong>Blocks</strong>, and can judge <strong>one chunk</strong> (a forbidden word)</td><td>Yes</td><td><code>stream_update_gates_before</code>, for each chunk</td></tr>
+  <tr><td><strong>Blocks</strong>, and needs the <strong>whole answer</strong> (valid JSON, grounded in the sources)</td><td><strong>No</strong></td><td><code>stream_result_gates_after</code> plus <code>stream_buffer_updates = True</code>, or non-streaming</td></tr>
+</table>
+<div class="note"><strong>You can't show text live and also hold it back until the whole answer is approved.</strong> We tried a result gate without a buffer: the caller saw every word and <em>then</em> got the error. With the buffer the caller saw nothing, as intended. The price: good answers also arrive all at once, at the end.</div>
+<ul>
+  <li><strong>A chunk check can miss things.</strong> A gate on "Claude" stopped that chunk, but the chunks before it were already shown. A gate on "from Claude" stopped nothing, because the words came in two chunks.</li>
+  <li><strong>Middle way:</strong> hold back a small part, such as a sentence, check it, then release it. A short delay instead of a full wait.</li>
+  <li><strong>One switch, two levels.</strong> <code>agent.run(stream=True)</code> also streams the model calls inside it. Chat middleware sees one stream per model call, agent middleware sees one stream for the whole run.</li>
+</ul>
+<p><strong>Azure has the same trade-off</strong> in the content filter for streamed GPT models. The default mode holds text back in pieces and checks each piece first, although Learn warns that the last piece can slip through unchecked. The <strong>asynchronous filter</strong> shows tokens immediately and checks behind them, so harmful text can be visible briefly. The signal comes within about 1,000 characters, and your app must remove what it already showed. The Learn page doesn't mention Claude models.</p>
+
+<div class="exam">
+  <p><strong>Exam gotchas</strong></p>
+  <ul>
+    <li>"Users wait too long before they see anything" → <strong>streaming</strong>. It lowers the time to the <em>first</em> token, not the total time.</li>
+    <li>Structured output for the next agent → <strong>non-streaming</strong>, or wait for the final response.</li>
+    <li>"Logging middleware shows 0 seconds or no text" → it ignores <code>context.stream</code>. Use a result hook.</li>
+    <li>"Unsafe text must never reach the user" while streaming → a result gate <strong>plus</strong> buffering. A result gate alone is too late.</li>
+    <li>Azure content filter: lowest latency → <strong>asynchronous filter</strong>. Check before showing → the <strong>default</strong> mode.</li>
+    <li>Tool retry or validation → function middleware, the same for both modes.</li>
+  </ul>
+</div>
+
+<h2>Sources</h2>
+<p class="muted">Tested locally (Dec 2026, core 1.27.0) with a fake model that sends three chunks, 0.1 s apart: the middleware example, the "what goes wrong" table, the result gate with and without a buffer, both chunk gates, function and chat middleware in both modes, and stopping early. Not tested: streaming with the real Claude API or in Foundry. Reasoned, not tested: the retry point and the middle way. Read on Learn, not tested: the Azure content filter.</p>
+<ul>
+  <li><a href="https://learn.microsoft.com/agent-framework/concepts/agents/running-agents">Agent Framework: running agents</a> (streaming, <code>async with</code>)</li>
+  <li><a href="https://learn.microsoft.com/agent-framework/concepts/agents/middleware/result-overrides">Agent Framework: result overrides</a> (hooks, gates, buffering)</li>
+  <li><a href="https://learn.microsoft.com/azure/foundry/openai/concepts/content-streaming">Azure OpenAI: content streaming</a> (default mode and asynchronous filter)</li>
+</ul>
+</main>
+</body>
+</html>

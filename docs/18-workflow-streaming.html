@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Streaming a hosted workflow</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+<nav><a href="index.html">← Workflows</a></nav>
+<h1>18 · Streaming a hosted workflow</h1>
+<p class="lead">Show the summary while the rest of the workflow is still running. <a href="17-streaming.html">Page 17</a> streams the words of one agent. This page streams the steps of a workflow.</p>
+
+<h2>The idea</h2>
+<p><strong>Analogy:</strong> a restaurant that serves per course. You don't wait for the whole dinner, but you don't get single bites from the kitchen either.</p>
+<svg viewBox="0 0 720 190" role="img" aria-label="After approval the summarizer runs first. When its superstep ends, the summary goes to the caller. Then the study page, quiz and publisher run, and the published result goes to the caller.">
+  <defs><marker id="w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="arrow"/></marker></defs>
+  <text x="10" y="22" class="title">Workflow</text>
+  <rect x="10" y="34" width="200" height="36" rx="8" class="box"/><text x="26" y="57">summarizer</text>
+  <rect x="260" y="34" width="200" height="36" rx="8" class="box"/><text x="276" y="57">study page + quiz</text>
+  <rect x="510" y="34" width="200" height="36" rx="8" class="box"/><text x="526" y="57">publisher</text>
+  <path d="M210 52 L258 52" class="line" marker-end="url(#w)"/>
+  <path d="M460 52 L508 52" class="line" marker-end="url(#w)"/>
+  <path d="M200 70 L200 124" class="line" marker-end="url(#w)"/>
+  <path d="M700 70 L700 124" class="line" marker-end="url(#w)"/>
+  <text x="10" y="116" class="title">Caller sees</text>
+  <rect x="110" y="126" width="180" height="36" rx="8" class="hub"/><text x="126" y="149">summary</text>
+  <rect x="530" y="126" width="180" height="36" rx="8" class="hub"/><text x="546" y="149">published result</text>
+</svg>
+
+<h2>In our app</h2>
+<p>An executor has two doors: <code>send_message</code> goes to the next executors, <code>yield_output</code> goes to the caller. The summarizer now uses both:</p>
+<pre><code># study_material_workflow.py
+async def run(self, objectives, ctx: WorkflowContext[Summary, Summary]):   # [sends, yields]
+    ...
+    await ctx.yield_output(summary)   # to the caller
+    await ctx.send_message(summary)   # to the study page and the quiz
+
+WorkflowBuilder(
+    start_executor=objectives,
+    output_from=[publisher, skill_review],    # final results
+    intermediate_output_from=[summarizer],    # progress on the way
+)</code></pre>
+<p>Once you choose outputs yourself, the yields of executors you don't list are hidden. That's why <code>skill_review</code> is listed: it yields "Stopped: no skills were approved."</p>
+<p>The caller asks for streaming with <code>"stream": true</code> and gets <strong>server-sent events</strong> (SSE): one HTTP response that stays open and delivers events one by one. After the approval we saw:</p>
+<table>
+  <tr><th>Time</th><th>Event</th></tr>
+  <tr><td>0.0 s</td><td>An item of type <code>structured_outputs</code>: the summary as JSON</td></tr>
+  <tr><td>1.0 s</td><td>An item of type <code>message</code>: the published result</td></tr>
+  <tr><td>1.1 s</td><td><code>response.completed</code></td></tr>
+</table>
+<p>The type depends on what you yield: a <code>str</code> becomes a message, our <code>Summary</code> object becomes structured output. Without <code>"stream": true</code> both items arrive together at the end.</p>
+
+<h2>From the workflow to the page</h2>
+<p>The stream passes through <code>approve_ui.py</code>, because the Azure token must not reach the browser. <strong>Every link must stream.</strong> If one of them waits for the complete answer, the page gets everything at the end.</p>
+<pre><code># approve_ui.py: read events as they come, pass on what the page needs
+with httpx.stream("POST", url, json={**body, "stream": True}, ...) as reply:
+    for line in reply.iter_lines():
+        ...
+        yield {"summary": item["output"]}      # sent to the browser right away
+
+// approve.html: read piece by piece, not response.json()
+const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();</code></pre>
+<ul>
+  <li>A piece can end halfway a line, so the page keeps the rest until the next piece.</li>
+  <li>The HTTP status is already 200 when a step fails later. The error arrives as an event: <code>response.failed</code>.</li>
+  <li>The page shows the approval question only after <code>response.completed</code>. By then the host has saved the paused run.</li>
+</ul>
+
+<h2>Why not word by word?</h2>
+<p>The Foundry host holds all output until the <strong>superstep</strong> is done, then saves it together with a checkpoint and sends it. We tested a step that yielded three chunks, one second apart: all three arrived together after 3 seconds. Two steps in the same superstep also arrive together.</p>
+<p>The trade-off: what the caller saw always matches a saved checkpoint, but you lose live text.</p>
+
+<div class="exam">
+  <p><strong>Exam gotchas</strong></p>
+  <ul>
+    <li>"Show progress of a long workflow" → <strong>intermediate outputs</strong> plus streaming.</li>
+    <li><code>send_message</code> = to the next executor. <code>yield_output</code> = to the caller.</li>
+    <li>Streaming shows the first result sooner. The whole run takes just as long.</li>
+    <li>"The client streams, but everything arrives at once" → something in between waits for the whole answer.</li>
+    <li>An output disappeared after setting <code>output_from</code>? Its executor isn't in a list.</li>
+  </ul>
+</div>
+
+<h2>Sources</h2>
+<p class="muted">Tested locally (Dec 2026, core 1.27.0, foundry-hosting 1.0.0b261208) with fake agents: streaming with the approval pause, stopping, the same run without streaming, and the page in a real browser. The three-chunk test used a separate small workflow. Read in the installed package: <code>_workflow_responses.py</code> (holding output per superstep) and <code>_workflow_builder.py</code> (output selection). Not tested: streaming through Foundry itself.</p>
+</main>
+</body>
+</html>

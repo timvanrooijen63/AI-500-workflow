@@ -4,6 +4,8 @@ Shows:
 - The app "in between": the browser talks to this script, this script talks to the agent.
   The Azure token stays here and never reaches the browser.
 - One review = two Responses calls: a subject, then a function_call_output with the answer.
+- Streaming: the workflow's events come in one by one (SSE). This script picks out what the page
+  needs and passes it on right away, as one JSON object per line.
 - Both calls carry the same trace ID, so the whole run is ONE trace in Foundry.
 
 Run:    uv run approve_ui.py          then open http://localhost:8000
@@ -15,6 +17,7 @@ Local:  WORKFLOW_URL=http://localhost:8088/responses uv run approve_ui.py
 import json
 import os
 import secrets
+from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -41,37 +44,55 @@ def new_traceparent() -> str:
     return f"00-{secrets.token_hex(16)}-{secrets.token_hex(8)}-01"
 
 
-def call_workflow(body: dict, traceparent: str) -> dict:
-    """Send one Responses request; return only what the page needs."""
+def call_workflow(body: dict, traceparent: str) -> Iterator[dict]:
+    """Send one Responses request; yield each update for the page as soon as it arrives."""
     url, headers = workflow_url(), {"traceparent": traceparent}
     if url.startswith("https://"):  # Foundry. A local workflow needs no token, so don't send one.
         headers["Authorization"] = f"Bearer {CREDENTIAL.get_token('https://ai.azure.com/.default').token}"
-    reply = httpx.post(url, json=body, headers=headers, timeout=300)  # the summarizer takes a while
-    if reply.is_error:
-        raise RuntimeError(f"HTTP {reply.status_code}: {reply.text[:500]}")
-    response = reply.json()
-    if response.get("error"):
-        raise RuntimeError(response["error"]["message"])
+    question = None
+    # httpx.stream, not httpx.post: post() would wait for the complete answer.
+    # The timeout is the longest silence between two events; the summarizer takes a while.
+    with httpx.stream("POST", url, json={**body, "stream": True}, headers=headers, timeout=300) as reply:
+        if reply.is_error:
+            reply.read()  # a streamed body isn't loaded until you ask for it
+            raise RuntimeError(f"HTTP {reply.status_code}: {reply.text[:500]}")
+        for line in reply.iter_lines():
+            if not line.startswith("data: {"):  # SSE also has "event:" lines, blank lines, keep-alives
+                continue
+            event = json.loads(line.removeprefix("data: "))
+            if event["type"] == "response.output_item.done":  # one complete item
+                item = event["item"]
+                if item["type"] == "structured_outputs":  # the Summarizer's intermediate output
+                    yield {"summary": item["output"]}
+                elif item["type"] == "message":
+                    yield {"result": "\n".join(part["text"] for part in item["content"])}
+                elif item["type"] == "function_call" and item["name"] == "request_info":
+                    question = item  # don't show it yet: see response.completed
+            elif event["type"] == "response.completed":
+                if question:
+                    # Paused. Only now has the host saved the run, so only now can it be answered.
+                    # The page keeps these ids and sends them back with the answer.
+                    response = event["response"]
+                    ids = {
+                        "response_id": response["id"],
+                        "session_id": response.get("agent_session_id"),
+                        "call_id": question["call_id"],
+                        "traceparent": traceparent,
+                    }
+                    yield {"ids": ids, "skills": json.loads(question["arguments"])["request"]["skills"]}
+                return
+            elif event["type"] in ("response.failed", "response.incomplete", "error"):
+                # The HTTP status was already 200, so a later failure arrives as an event.
+                error = event.get("response", event).get("error") or event
+                raise RuntimeError(error.get("message") or json.dumps(error)[:500])
+    raise RuntimeError("The stream stopped before the workflow was done.")
 
-    for item in response["output"]:
-        if item["type"] == "function_call" and item["name"] == "request_info":
-            # Paused. The page keeps these ids and sends them back with the answer.
-            ids = {
-                "response_id": response["id"],
-                "session_id": response.get("agent_session_id"),
-                "call_id": item["call_id"],
-                "traceparent": traceparent,
-            }
-            return {"ids": ids, "skills": json.loads(item["arguments"])["request"]["skills"]}
-    texts = [part["text"] for item in response["output"] if item["type"] == "message" for part in item["content"]]
-    return {"result": "\n".join(texts)}
 
-
-def start(data: dict, traceparent: str) -> dict:
+def start(data: dict, traceparent: str) -> Iterator[dict]:
     return call_workflow({"input": data["subject"]}, traceparent)
 
 
-def approve(data: dict, traceparent: str) -> dict:
+def approve(data: dict, traceparent: str) -> Iterator[dict]:
     ids = data["ids"]
     answer = {
         "type": "function_call_output",
@@ -101,12 +122,21 @@ class Handler(BaseHTTPRequestHandler):
         # Objectives runs in the start request, the summarizer in the approve request. A trace
         # normally covers one request, so start picks a trace ID and approve sends it again.
         traceparent = data["ids"]["traceparent"] if action is approve else new_traceparent()
+        # No Content-Length: we don't know the size yet. The browser reads until we close.
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson")  # one JSON object per line
+        self.end_headers()
         try:
-            result = action(data, traceparent)
+            self.send_line({"trace_id": traceparent.split("-")[1]})  # first: you need it on errors too
+            for update in action(data, traceparent):
+                self.send_line(update)
+        except ConnectionError:
+            pass  # the browser tab was closed: nobody left to tell
         except Exception as error:  # show every problem on the page; this is a learning tool
-            result = {"error": f"{type(error).__name__}: {error}"}
-        result["trace_id"] = traceparent.split("-")[1]  # also on errors: that's when you need it
-        self.reply(200, "application/json", json.dumps(result).encode())
+            self.send_line({"error": f"{type(error).__name__}: {error}"})
+
+    def send_line(self, update: dict) -> None:
+        self.wfile.write(json.dumps(update).encode() + b"\n")
 
     def reply(self, status: int, content_type: str, body: bytes) -> None:
         self.send_response(status)

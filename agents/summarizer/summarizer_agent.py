@@ -11,6 +11,8 @@ same predictable input. Claude looks facts up on Microsoft Learn through MCP fir
 (docs/06-mcp-learn-server.html) and lists its sources. Code checks that every source is a page
 the search really returned.
 
+If a search fails or returns rubbish, tool_errors.py retries it and then falls back.
+
 Run locally:  uv run agents/summarizer/summarizer_agent.py      (serves on http://localhost:8088)
 Test:         curl -s localhost:8088/a2a -H 'Content-Type: application/json' -H 'A2A-Version: 1.0' -d \
   '{"jsonrpc":"2.0","id":1,"method":"SendMessage","params":{"message":{"messageId":"m1","role":"ROLE_USER",
@@ -19,6 +21,7 @@ Test:         curl -s localhost:8088/a2a -H 'Content-Type: application/json' -H 
 
 import json
 import os
+from typing import Annotated
 
 from agent_framework import Agent, MCPStreamableHTTPTool, Message
 from agent_framework.anthropic import AnthropicClient
@@ -28,7 +31,9 @@ from a2a.server.events import EventQueue
 from a2a.types import AgentCapabilities, AgentCard, AgentInterface, AgentSkill
 from azure.ai.agentserver.a2a import A2AAgentServerHost
 from dotenv import load_dotenv
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+from tool_errors import RetryTools, ToolFallback, ValidateResults
 
 MODEL = "claude-haiku-5-5"
 
@@ -37,6 +42,16 @@ MODEL = "claude-haiku-5-5"
 MAX_TOKENS = 4096
 
 LEARN_MCP_URL = "https://learn.microsoft.com/api/mcp"  # public, no key needed
+SEARCH = "microsoft_docs_search"
+
+# Seconds per attempt (default 30). Three attempts must fit in the 120 s the workflow waits for us.
+SEARCH_TIMEOUT = 10
+
+# What Claude reads when all attempts failed.
+SEARCH_DOWN = (
+    "Search is unavailable. Do not search again. Use the results you already have. "
+    "If you have none, answer from your own knowledge and return an empty sources list."
+)
 
 # Loop control: Claude decides how often to search, we decide the maximum. Every search result
 # (thousands of tokens) goes back to Claude, so searches cost time and money.
@@ -67,6 +82,26 @@ class Summary(BaseModel):
     sources: list[str]
 
 
+class SearchResult(BaseModel):
+    """One result as Microsoft Learn returns it. We only trust pages on Learn itself."""
+
+    title: str
+    content: Annotated[str, Field(min_length=1)]
+    contentUrl: Annotated[str, Field(pattern=r"^https://learn\.microsoft\.com/")]
+
+
+class SearchResults(BaseModel):
+    results: list[SearchResult]
+
+
+def check_search(text: str) -> str | None:
+    """None = fine. A string = give Claude this instead. ValueError = bad result, retry."""
+    if not SearchResults.model_validate_json(text).results:
+        # Not an error: the same question gives the same answer, so a retry is useless.
+        return "No results. Try one search with different words."
+    return None
+
+
 def setting(name: str) -> str:
     """Return an environment variable, or fail with a clear message."""
     if value := os.environ.get(name):
@@ -80,8 +115,9 @@ def create_agent() -> Agent:
     learn = MCPStreamableHTTPTool(
         name="learn",
         url=LEARN_MCP_URL,
-        allowed_tools=["microsoft_docs_search"],  # least privilege: the server offers more tools
+        allowed_tools=[SEARCH],  # least privilege: the server offers more tools
         load_prompts=False,  # we only use its tools
+        request_timeout=SEARCH_TIMEOUT,
     )
     return Agent(
         name="Summarizer",
@@ -92,6 +128,11 @@ def create_agent() -> Agent:
         ),
         instructions=INSTRUCTIONS,
         tools=learn,
+        middleware=[  # first = outermost; the order matters (see tool_errors.py)
+            ToolFallback({SEARCH: SEARCH_DOWN}),
+            RetryTools(safe_tools={SEARCH}),
+            ValidateResults({SEARCH: check_search}),
+        ],
         default_options={"response_format": Summary, "max_tokens": MAX_TOKENS},
     )
 
