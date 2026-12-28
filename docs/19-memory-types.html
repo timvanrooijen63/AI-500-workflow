@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Memory types</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+<nav><a href="index.html">← Workflows</a></nav>
+<h1>19 · Memory types</h1>
+<p class="lead">Four kinds of memory, four questions. Once you know which question the agent must answer, you know what to store and how to find it again. Exam skill: "Design short-term and long-term memory architectures, including context sharing".</p>
+
+<h2>The idea</h2>
+<p><strong>Analogy:</strong> a loan analyst at a bank. Working memory is the open file on the desk. Episodic memory is the diary, semantic memory the fact sheet about the client, and procedural memory the handbook.</p>
+<table>
+  <tr><th>Type</th><th>Question it answers</th><th>Example</th></tr>
+  <tr><td><strong>Working</strong></td><td>What am I looking at now?</td><td>The current prompt and recent turns</td></tr>
+  <tr><td><strong>Episodic</strong></td><td>What happened?</td><td>"We escalated case #4711 last week"</td></tr>
+  <tr><td><strong>Semantic</strong></td><td>What is true?</td><td>"The analyst wants answers in Dutch"</td></tr>
+  <tr><td><strong>Procedural</strong></td><td>How do I do this?</td><td>"For SME loans, run the KvK check first"</td></tr>
+</table>
+<p class="muted">KvK is the Dutch Chamber of Commerce. The check looks up whether the company is registered.</p>
+
+<h2>How they work together</h2>
+<p>The model only sees its prompt. So the three long-term types do nothing until your code or a tool <strong>copies the right piece into working memory</strong>.</p>
+<svg viewBox="0 0 720 270" role="img" aria-label="Three long-term stores, episodic, semantic and procedural, each put one item into the working memory, which is the prompt. The model reads only the prompt.">
+  <defs><marker id="m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="arrow"/></marker></defs>
+  <text x="10" y="22" class="title">Long-term (stored)</text>
+  <rect x="10" y="36" width="200" height="60" rx="8" class="box"/><text x="24" y="60" class="title">Episodic</text><text x="24" y="82" class="muted">case history</text>
+  <rect x="10" y="112" width="200" height="60" rx="8" class="box"/><text x="24" y="136" class="title">Semantic</text><text x="24" y="158" class="muted">facts, preferences</text>
+  <rect x="10" y="188" width="200" height="60" rx="8" class="box"/><text x="24" y="212" class="title">Procedural</text><text x="24" y="234" class="muted">rules, routines</text>
+  <text x="280" y="22" class="title">Working (the prompt)</text>
+  <rect x="280" y="36" width="270" height="212" rx="8" class="hub"/>
+  <text x="296" y="71">#4711 was escalated</text>
+  <text x="296" y="147">Answer in Dutch</text>
+  <text x="296" y="205">SME loan: KvK check first</text>
+  <text x="296" y="234" class="title">"Can we approve #4711?"</text>
+  <path d="M210 66 L278 66" class="line" marker-end="url(#m)"/>
+  <path d="M210 142 L278 142" class="line" marker-end="url(#m)"/>
+  <path d="M210 200 L278 200" class="line" marker-end="url(#m)"/>
+  <rect x="610" y="112" width="100" height="60" rx="8" class="box"/><text x="636" y="147" class="title">Model</text>
+  <path d="M550 142 L608 142" class="line" marker-end="url(#m)"/>
+</svg>
+<p>Memories also change type. Ten episodes ("asked for Dutch again") can be summed up as one fact ("wants Dutch"). This is called <strong>consolidation</strong>, and it keeps the store small.</p>
+
+<h2>Where do you store it?</h2>
+<table>
+  <tr><th>Type</th><th>How you find it</th><th>How long</th><th>On Azure</th></tr>
+  <tr><td>Working</td><td>It's already in the prompt</td><td>This session</td><td>Session state. Redis if it must be shared and very fast</td></tr>
+  <tr><td>Episodic</td><td>Exact: case number, date</td><td>Weeks to months</td><td>Cosmos DB</td></tr>
+  <tr><td>Semantic</td><td>By meaning. Exact for a known key, such as language</td><td>Months to years</td><td>Cosmos DB vector search or Azure AI Search</td></tr>
+  <tr><td>Procedural</td><td>Load it when the task needs it</td><td>Until the rule changes</td><td>Instructions in Git. Foundry Memory (preview) for learned routines</td></tr>
+</table>
+<p>The type doesn't force a service: Cosmos DB can hold all three long-term types. <strong>How you need to find it</strong> decides.</p>
+
+<h2>In our app</h2>
+<pre><code># study_material_workflow.py, Summarizer: this prompt IS the agent's working memory
+response = await self.agent.run(f"Subject: {objectives.subject}\n\nExam skills:\n{skills}")</code></pre>
+<ul>
+  <li><strong>Working:</strong> yes. Every call starts with a fresh prompt.</li>
+  <li><strong>Procedural:</strong> yes, but fixed. We write the <code>INSTRUCTIONS</code> of each agent; the agent never changes them.</li>
+  <li><strong>Episodic and semantic:</strong> none. A second run knows nothing about the first.</li>
+</ul>
+<p>Two things look like memory but aren't:</p>
+<ul>
+  <li><strong>Checkpoints</strong> (<a href="14-checkpoints.html">page 14</a>) save where a run stopped, so it can continue. No agent reads them.</li>
+  <li><strong>Knowledge</strong>, such as <code>exame.md</code> and Microsoft Learn, exists without the agent. Memory comes from what the agent went through.</li>
+</ul>
+
+<h2>Watch out: the names differ</h2>
+<table>
+  <tr><th>Source</th><th>What it says</th></tr>
+  <tr><td>AI-500 study guide</td><td>Names session state, shared team state and "long-term semantic memory"</td></tr>
+  <tr><td>Learn training on multi-agent memory</td><td>Working, episodic, semantic. No procedural</td></tr>
+  <tr><td>Foundry Memory (preview)</td><td>User profile, chat summary, procedural</td></tr>
+  <tr><td>Cosmos DB: agent memories</td><td>Puts "episodic or working" under <em>short-term</em></td></tr>
+  <tr><td>Agent Framework: Cosmos DB memory provider</td><td>Facts, procedural, episodic, summaries</td></tr>
+</table>
+<p>So don't match on the word alone. Read what the question wants to remember, for how long, and for whom.</p>
+
+<div class="exam">
+  <p><strong>Exam gotchas</strong></p>
+  <ul>
+    <li>"What happened with this case?" → <strong>episodic</strong>, exact lookup. "What do we know about this client?" → <strong>semantic</strong>.</li>
+    <li>A rule that must <em>always</em> apply → put it in the instructions or enforce it in code. Vector search can miss it.</li>
+    <li>"Forgets the start of a long conversation" → a <strong>working memory</strong> problem. Compact the history or save key facts.</li>
+    <li>Let an agent rewrite its own procedures only with review. One bad episode is one wrong record; one bad procedure affects every later run.</li>
+    <li>Every long-term type needs isolation per user or tenant, and a way to delete. Design the partition key up front.</li>
+  </ul>
+</div>
+
+<h2>Sources</h2>
+<p class="muted">Read, not tested: we built no long-term memory in this app. The retention periods for working, episodic and semantic come from the Learn training. The storage advice for procedural memory is our own reasoning. Security, lifecycle and team memory are covered in <code>agents-framework/docs/team_memory.html</code>.</p>
+<ul>
+  <li><a href="https://learn.microsoft.com/training/modules/aaai-design-multi-agent-memory-azure-cosmos-db/">Learn training: multi-agent memory with Cosmos DB</a> (types, retention, consolidation, isolation)</li>
+  <li><a href="https://learn.microsoft.com/azure/foundry/agents/concepts/what-is-memory">Foundry: what is memory</a></li>
+  <li><a href="https://learn.microsoft.com/azure/cosmos-db/gen-ai/agentic-memories">Cosmos DB: agent memories</a></li>
+  <li><a href="https://learn.microsoft.com/agent-framework/integrations/by-component/context-providers/azure-cosmos">Agent Framework: Cosmos DB context providers</a></li>
+  <li><a href="https://arxiv.org/abs/2309.02427">CoALA paper</a> (the same four types; warns that writing to procedural memory is "significantly riskier")</li>
+</ul>
+</main>
+</body>
+</html>

@@ -145,4 +145,5 @@ Add a row for every new file.
   - [x] 13.2 `approve_ui.py` asks for a stream and passes it on, one JSON object per line
   - [x] 13.3 `approve.html` shows each result as it arrives (13.2 + 13.3 tested in a browser with faked agents)
   - [ ] 13.4 deploy, then test streaming through Foundry
+- [x] Step 14: memory types, explainer only (`docs/19-memory-types.html`; sources read, nothing built)
 - [ ] Later: agents as workflow steps, routing patterns, run the workflow as a hosted agent, deploy
