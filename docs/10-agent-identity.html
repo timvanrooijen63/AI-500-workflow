@@ -3,33 +3,162 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Agent identity</title>
+<title>Agent identity, OAuth 2.0 and OBO</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <main>
 <nav><a href="index.html">← Workflows</a></nav>
-<h1>10 · Agent identity: two ways for agents to call agents</h1>
-<p class="lead">When our workflow calls objectives-agent, whose badge does it show? <strong>The user's</strong> (option A) or <strong>its own</strong> (option B)? We use option B. Our <code>agent_identity_role.sh</code> script is what makes it work.</p>
+<h1>10 · Agent identity, OAuth 2.0 and on-behalf-of</h1>
+<p class="lead">The full picture of auth in a multi-agent system. Every call answers two questions: <strong>who is calling?</strong> and <strong>for whom?</strong> OAuth is the system of badges, OBO swaps a badge while keeping the user's name on it, and Agent ID gives an agent a badge of its own.</p>
 
-<h2>First: every hosted agent has its own badge</h2>
+<h2>1 · The words you need</h2>
+<p>Think of an office building. The <strong>reception desk</strong> checks who you are and prints a <strong>badge</strong>. Each badge opens <strong>one door</strong> and expires after about an hour.</p>
+<div class="table-wrap"><table>
+  <tr><th>Word</th><th>In the building</th><th>In Azure</th></tr>
+  <tr><td>Authentication</td><td>Who are you?</td><td>Entra ID signs in the user, app or agent. Failure: usually <code>401</code></td></tr>
+  <tr><td>Authorization</td><td>May you do this?</td><td>Azure RBAC roles, scopes, app roles. Failure: usually <code>403</code></td></tr>
+  <tr><td>Authorization server</td><td>Reception</td><td>Entra ID (<code>login.microsoftonline.com</code>)</td></tr>
+  <tr><td>Access token</td><td>The badge</td><td>A signed JWT. "Bearer": whoever holds it can use it, so never log it</td></tr>
+  <tr><td>Refresh token</td><td>A slip to get a new badge</td><td>Gets a new access token without signing in again</td></tr>
+  <tr><td>Client</td><td>Who asks for the badge</td><td><strong>Confidential</strong>: a server that can keep a credential. <strong>Public</strong>: a desktop or mobile app that can't</td></tr>
+  <tr><td>Resource (audience)</td><td>The door</td><td>The API the token is for, e.g. <code>https://ai.azure.com</code></td></tr>
+  <tr><td>Consent</td><td>"Yes, this app may act for me"</td><td>Given by the user, or by an admin for everyone</td></tr>
+</table></div>
+
+<h2>2 · What a token says</h2>
+<p>A token is a small signed list of facts, called <em>claims</em>. These answer both questions:</p>
+<div class="table-wrap"><table>
+  <tr><th>Claim</th><th>Meaning</th></tr>
+  <tr><td><code>aud</code></td><td>Which API this token is for. An API must reject a token meant for another API</td></tr>
+  <tr><td><code>oid</code></td><td>The object ID of the user, app or agent the token represents</td></tr>
+  <tr><td><code>appid</code> / <code>azp</code></td><td>Which app is using the token (v1.0 / v2.0 tokens)</td></tr>
+  <tr><td><code>scp</code></td><td><strong>Delegated</strong> permissions. Only in user tokens</td></tr>
+  <tr><td><code>roles</code></td><td>App permissions in an app-only token. In a user token: the user's roles in that app</td></tr>
+</table></div>
+<p>We looked inside the token our own code gets locally, from <code>get_token("https://ai.azure.com/.default")</code> after <code>az login</code>:</p>
+<pre><code>aud:   https://ai.azure.com      # the door: Foundry
+scp:   user_impersonation        # delegated: acts for a signed-in user
+idtyp: user                      # a user token, not an app token
+appid: 04b07795-…                # the client: Azure CLI
+life:  66 minutes</code></pre>
+<p>In Foundry, the <em>same line of code</em> returns a token for the <strong>agent identity</strong>: no user in it. That's why something can work locally and fail once deployed.</p>
+
+<h2>3 · Which flow, when?</h2>
+<p>A <em>flow</em> (or grant) is a way to get a token. Two kinds of access: <strong>delegated</strong> (for a user) and <strong>app-only</strong> (as itself).</p>
+<div class="table-wrap"><table>
+  <tr><th>Situation</th><th>Flow</th><th>Access</th></tr>
+  <tr><td>An app on the user's device signs the user in</td><td><strong>Authorization code + PKCE</strong></td><td>Delegated</td></tr>
+  <tr><td>A hosted agent <em>received</em> a user token and must call another API for that user</td><td><strong>On-behalf-of (OBO)</strong></td><td>Delegated</td></tr>
+  <tr><td>A hosted agent works without a user: schedule, batch, shared job</td><td><strong>Client credentials</strong></td><td>App-only</td></tr>
+  <tr><td>The agent needs its own mailbox or Teams membership</td><td><strong>Agent's user account</strong></td><td>Delegated, but as the <em>agent's</em> user</td></tr>
+  <tr><td>The service doesn't support Entra or OAuth</td><td><strong>API key</strong> (not OAuth)</td><td>Whoever holds the key. No user, no expiry unless you rotate it</td></tr>
+</table></div>
+<p><strong>Managed identity</strong> isn't another choice next to these. It's app-only access where Azure looks after the credential, so you have no secret to store.</p>
+
+<h2>4 · On-behalf-of: swap the badge, keep the name</h2>
+<div class="card">
+  <p><strong>First: what is Microsoft Graph?</strong> One web API for Microsoft 365 and Entra data: mail, calendar, OneDrive files, Teams, users. Your code calls <code>https://graph.microsoft.com</code>. For example, <code>GET /v1.0/me/messages</code> returns the mail of the signed-in user ("me").</p>
+  <p>It's the usual OBO example because the data is personal: Graph must know <em>which user</em> is asking. Our app doesn't use it. It has nothing to do with the <em>graph</em> of executors and edges in a workflow.</p>
+</div>
+<p>The user's badge opens <em>your agent's</em> door. It doesn't open Graph's door. Your agent may not simply forward it, so it goes back to reception: "here is <strong>my</strong> ID and <strong>the user's</strong> badge, please print one for Graph."</p>
+<svg viewBox="0 0 720 270" role="img" aria-label="The user calls the agent with token A, whose audience is the agent. The agent sends its own credential and token A to Entra ID. Entra returns token B for the same user with audience Graph. The agent calls Graph with token B.">
+  <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="arrow"/></marker></defs>
+  <rect x="270" y="10" width="180" height="50" rx="8" class="warnbox"/><text x="332" y="40" class="title">Entra ID</text>
+  <rect x="10" y="150" width="120" height="56" rx="8" class="box"/><text x="54" y="183" class="title">User</text>
+  <rect x="270" y="150" width="180" height="56" rx="8" class="hub"/><text x="295" y="174" class="title">Agent (middle tier)</text><text x="295" y="193" class="muted">confidential client</text>
+  <rect x="590" y="150" width="120" height="56" rx="8" class="box"/><text x="614" y="174" class="title">Graph API</text><text x="614" y="193" class="muted">user's mail</text>
+  <line x1="130" y1="178" x2="268" y2="178" class="line" marker-end="url(#a)"/>
+  <text x="140" y="168" class="muted">1 · token A</text>
+  <line x1="320" y1="150" x2="320" y2="62" class="line" marker-end="url(#a)"/>
+  <text x="128" y="102" class="muted">2 · my credential + token A</text>
+  <line x1="400" y1="60" x2="400" y2="148" class="line" marker-end="url(#a)"/>
+  <text x="412" y="102" class="muted">3 · token B</text>
+  <line x1="450" y1="178" x2="588" y2="178" class="line" marker-end="url(#a)"/>
+  <text x="470" y="168" class="muted">4 · token B</text>
+  <text x="10" y="236" class="muted">Token A: user = Tim, aud = agent</text>
+  <text x="470" y="236" class="muted">Token B: user = Tim, aud = Graph</text>
+  <text x="10" y="260" class="muted">Same user, different door. Entra checks the agent AND the user before it issues token B.</text>
+</svg>
+<pre><code>POST https://login.microsoftonline.com/&lt;tenant&gt;/oauth2/v2.0/token
+
+grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer
+&amp;requested_token_use=on_behalf_of
+&amp;client_id=&lt;the agent&gt;
+&amp;client_assertion=&lt;proof that I am the agent&gt;   (+ client_assertion_type)
+&amp;assertion=&lt;token A&gt;
+&amp;scope=https://graph.microsoft.com/User.Read</code></pre>
+<p>Rules to remember:</p>
 <ul>
-  <li>"Each hosted agent deployed to a Foundry project gets its own dedicated Microsoft Entra ID (agent identity)". Our code picks it up through <code>DefaultAzureCredential</code>.</li>
-  <li>Find it: <code>azd ai agent show &lt;name&gt; -o json</code> → <code>instance_identity.principal_id</code>.</li>
-  <li>It starts with <strong>no permissions</strong>. You grant it roles, like any service principal.</li>
-  <li>A hosted agent stores its state (sessions, history) <strong>per user</strong>. So on every request it needs to know: <em>which user is this for?</em></li>
+  <li><strong>Token A must be meant for you</strong> (<code>aud</code> = your app). A Graph token sent to your agent can't be exchanged.</li>
+  <li><strong>OBO needs a user.</strong> An app-only token can't be exchanged. No user means client credentials.</li>
+  <li><strong>Both limits apply:</strong> the app needs the delegated permission, and the user needs access to the data. Consent never gives the user extra rights.</li>
+  <li><strong>The middle tier can't show a sign-in window.</strong> Consent must be arranged up front. If Entra still wants something, like MFA, it returns <code>interaction_required</code>. Pass that back to the client app.</li>
+  <li>In real code, use a library (MSAL, Microsoft.Identity.Web). Don't build these requests by hand.</li>
 </ul>
 
-<h2>The two options</h2>
-<svg viewBox="0 0 720 290" role="img" aria-label="Option A: the user's token travels from the user through the workflow to objectives-agent, which sees the user. Option B: the workflow uses its own agent identity token; objectives-agent sees the workflow agent, and with the impersonation role the workflow may add a user ID header.">
-  <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="arrow"/></marker></defs>
-  <text x="10" y="20" class="title">A · Pass the user's token (delegated)</text>
+<h2>5 · Entra Agent ID: a badge made for agents</h2>
+<p>An agent could use a normal app registration. But with hundreds of agents you want to know which are agents, who is responsible, and how to stop one kind at once. <strong>Agent ID</strong> adds object types for that:</p>
+<svg viewBox="0 0 720 250" role="img" aria-label="A blueprint holds the credentials and policies. It creates agent identities, each with its own roles and no credential. An agent identity can optionally have one agent's user account.">
+  <rect x="10" y="20" width="230" height="104" rx="10" class="warnbox"/>
+  <text x="24" y="44" class="title">Blueprint (the template)</text>
+  <text x="24" y="66" class="muted">holds the credentials</text>
+  <text x="24" y="84" class="muted">policies apply to all its children</text>
+  <text x="24" y="102" class="muted">disable it: all children stop</text>
+  <line x1="240" y1="50" x2="318" y2="50" class="line" marker-end="url(#a)"/>
+  <line x1="240" y1="98" x2="318" y2="140" class="line" marker-end="url(#a)"/>
+  <rect x="320" y="20" width="180" height="70" rx="8" class="hub"/>
+  <text x="334" y="44" class="title">Agent identity 1</text><text x="334" y="62" class="muted">own roles, own logs</text><text x="334" y="79" class="muted">no credential of its own</text>
+  <rect x="320" y="112" width="180" height="56" rx="8" class="hub"/>
+  <text x="334" y="136" class="title">Agent identity 2</text><text x="334" y="155" class="muted">other roles</text>
+  <line x1="500" y1="55" x2="558" y2="55" class="dash" marker-end="url(#a)"/>
+  <rect x="560" y="20" width="150" height="70" rx="8" class="box"/>
+  <text x="572" y="44" class="title">Agent's user</text><text x="572" y="62" class="muted">optional, 1 to 1</text><text x="572" y="79" class="muted">mailbox, Teams</text>
+  <text x="10" y="206" class="muted">Also on an agent identity: a sponsor, the person or group accountable for the agent.</text>
+  <text x="10" y="228" class="muted">An agent identity is a special service principal. It works in one tenant only; a blueprint can be multitenant.</text>
+</svg>
+<p>The agent identity has no password or certificate, so getting a token takes <strong>two steps</strong>:</p>
+<ol>
+  <li>The <strong>blueprint</strong> proves itself to Entra and names the child it speaks for (<code>fmi_path</code> = the agent identity's client ID). It gets exchange token <strong>T1</strong>.</li>
+  <li>The <strong>agent identity</strong> shows T1 as its proof and asks for the real token.</li>
+</ol>
+<div class="table-wrap"><table>
+  <tr><th>Step 2 as…</th><th>Sends</th><th>The resulting token represents</th></tr>
+  <tr><td>App-only</td><td>T1 + <code>grant_type=client_credentials</code></td><td>The agent itself</td></tr>
+  <tr><td>OBO</td><td>T1 + the user's token + <code>on_behalf_of</code></td><td>The user, with the agent as <em>actor</em> ("Tim, via this agent")</td></tr>
+</table></div>
+<p>For OBO, the user's token must have the <strong>blueprint</strong> as its audience. In Foundry you don't write these two steps: the platform does them, and your code never sees the blueprint credential. The exception is a <em>single-instance</em> blueprint (preview): it shares one client ID with its only agent and skips T1.</p>
+
+<h2>6 · How Foundry uses this</h2>
+<p>Look at the two sides of an agent separately. They have separate settings.</p>
+<h3>Coming in: who may call my agent?</h3>
+<div class="table-wrap"><table>
+  <tr><th>Endpoint scheme</th><th>Token audience</th><th>Access decided by</th></tr>
+  <tr><td><code>AzureRbac</code> (older name: <code>Entra</code>, <strong>ours</strong>)</td><td><code>https://ai.azure.com</code></td><td>Azure role. Least privilege: <strong>Foundry Agent Consumer</strong></td></tr>
+  <tr><td><code>AgentBlueprint</code> (preview)</td><td>The agent's blueprint</td><td>Token validation rules; no Foundry role needed</td></tr>
+</table></div>
+<p>Agent endpoints don't accept API keys. For Teams and Microsoft 365 there are separate Bot Service schemes.</p>
+<h3>Going out: whose badge does the tool or other agent see?</h3>
+<div class="table-wrap"><table>
+  <tr><th>You need</th><th>Connection auth</th><th>User kept?</th></tr>
+  <tr><td>Same access for everyone</td><td>Agent identity (or the project's managed identity, shared by all agents)</td><td>No</td></tr>
+  <tr><td>The user's own Entra rights, agent visible as actor</td><td><code>AgentOnBehalfOfUser</code> (preview; needs the <code>AgentBlueprint</code> scheme)</td><td>Yes, OBO</td></tr>
+  <tr><td>Same, for supported Microsoft tools or existing agent-to-agent setups</td><td><code>UserEntraToken</code> (Foundry or the agent is the actor, depending on the incoming audience)</td><td>Yes, OBO</td></tr>
+  <tr><td>The user's account at another provider, like GitHub</td><td><code>OAuth2</code> (identity passthrough): the user gets a consent link and signs in</td><td>Yes, separate sign-in</td></tr>
+  <tr><td>Service only knows keys</td><td>API key in the connection</td><td>No</td></tr>
+</table></div>
+<p>If permission is missing, the answer can contain an <code>oauth_consent_request</code> with a link. Your app must show it to the user and then continue the conversation.</p>
+
+<h2>7 · In our app</h2>
+<p>When the workflow calls objectives-agent, whose badge does it show? There are two options:</p>
+<svg viewBox="0 0 720 195" role="img" aria-label="Option A: the user's token is exchanged for a new token for the same user, so objectives-agent sees the user. Option B: the workflow uses its own agent identity, so objectives-agent sees the workflow agent.">
+  <text x="10" y="20" class="title">A · Act for the user (delegated, on-behalf-of)</text>
   <rect x="10" y="32" width="110" height="44" rx="8" class="box"/><text x="38" y="59">User</text>
   <line x1="120" y1="54" x2="258" y2="54" class="line" marker-end="url(#a)"/>
   <text x="130" y="46" class="muted">user token</text>
   <rect x="260" y="32" width="150" height="44" rx="8" class="box"/><text x="276" y="59">workflow</text>
   <line x1="410" y1="54" x2="528" y2="54" class="line" marker-end="url(#a)"/>
-  <text x="418" y="46" class="muted">user token</text>
+  <text x="418" y="46" class="muted">new user token</text>
   <rect x="530" y="32" width="180" height="44" rx="8" class="hub"/><text x="542" y="52">objectives-agent</text><text x="542" y="68" class="muted">sees: the user</text>
 
   <text x="10" y="128" class="title">B · Use the agent's own ID (app-only) ← we use this</text>
@@ -40,74 +169,80 @@
   <line x1="410" y1="162" x2="528" y2="162" class="line" marker-end="url(#a)"/>
   <text x="418" y="154" class="muted">agent token</text>
   <rect x="530" y="140" width="180" height="44" rx="8" class="hub"/><text x="542" y="160">objectives-agent</text><text x="542" y="176" class="muted">sees: the workflow agent</text>
-
-  <rect x="10" y="205" width="700" height="76" rx="8" class="warnbox"/>
-  <text x="24" y="227">B without the role: no user ID → objectives-agent refuses ("require a trusted user ID").</text>
-  <text x="24" y="249">B with the role (our script): the workflow may name the user itself:</text>
-  <text x="24" y="269" class="muted">no header → state filed under the workflow agent · x-ms-user-identity: X → filed under user X</text>
 </svg>
-
+<p>Call by call:</p>
 <div class="table-wrap"><table>
-  <tr><th></th><th>A · User token (delegated)</th><th>B · Agent ID (app-only)</th></tr>
-  <tr><td>Badge shown</td><td>The user's</td><td>The workflow agent's own</td></tr>
-  <tr><td>objectives-agent knows the user from</td><td>The token: proven by Entra</td><td>Nothing, or the <code>x-ms-user-identity</code> header: the workflow <em>vouches</em> for the user</td></tr>
-  <tr><td>Who must be trusted</td><td>Entra</td><td>The workflow: it can name any user</td></tr>
-  <tr><td>Can do</td><td>At most what the <em>user</em> may do</td><td>What the <em>agent</em> may do (its roles)</td></tr>
-  <tr><td>Works without a user</td><td>No (batch jobs, schedules fail)</td><td>Yes</td></tr>
-  <tr><td>Setup in Foundry</td><td>A2A connection with <code>UserEntraToken</code> (pass-through) or <code>AgentOnBehalfOfUser</code> (preview)</td><td>Role with <code>UserIdentityImpersonation</code> (no built-in role has it)</td></tr>
-  <tr><td>Choose when</td><td>Downstream access must follow the user's own rights (their files, their mail)</td><td>The agent does the same job for everyone (like ours: pick exam skills)</td></tr>
+  <tr><th>Call</th><th>Badge</th><th>Type</th></tr>
+  <tr><td><code>approve_ui.py</code> → workflow</td><td>You, through <code>az login</code></td><td>Delegated</td></tr>
+  <tr><td>Workflow → objectives / summarizer</td><td>The workflow's agent identity (locally: you)</td><td>App-only (locally: delegated)</td></tr>
+  <tr><td>Agents → Anthropic</td><td><code>CLAUDE_API_KEY</code></td><td>API key; in production, keep it in Key Vault</td></tr>
+  <tr><td>Summarizer → Learn MCP</td><td>None</td><td>Public server</td></tr>
 </table></div>
-
-<h2>What agent_identity_role.sh does</h2>
-<p>It makes <strong>option B</strong> work. It does <em>not</em> pass user tokens.</p>
-<ol>
-  <li>Creates a custom role <strong>Foundry Agent User Identity Impersonation</strong> with one permission:
-<pre><code>Microsoft.CognitiveServices/accounts/AIServices/agents/endpoints/UserIdentityImpersonation/action</code></pre>
-  In plain words: "this caller may tell a hosted agent which user a request is for."</li>
-  <li>Gives that role to the agent identity of each agent (on the Foundry account).</li>
-</ol>
-<p>After that, the workflow calls with its own badge plus this permission. Without a header, objectives-agent files the work under the workflow agent. To file it per end user, the workflow adds <code>x-ms-user-identity</code> (a later code step).</p>
-
+<pre><code># study_material_workflow.py: the badge for the next agent
+token = await CREDENTIAL.get_token("https://ai.azure.com/.default")
+request.headers["Authorization"] = f"Bearer {token.token}"</code></pre>
+<p><strong>We chose B: the user's identity stops at the workflow, on purpose.</strong> Everyone gets the same study material, and B also works without a user. A becomes useful if we save results in the user's own OneDrive.</p>
+<p>Each hosted agent has its own identity, and it starts with <strong>no roles</strong>. To call another agent over A2A, it needs <strong>Foundry Agent Consumer</strong> on that agent or on the project. Find its object ID with <code>azd ai agent show &lt;name&gt; -o json</code> → <code>instance_identity.principal_id</code>.</p>
 <div class="card">
-  <p><strong>Why is it called "impersonation" if we don't impersonate anyone?</strong></p>
-  <ul>
-    <li>The name describes the permission's <em>strongest</em> power: with the <code>x-ms-user-identity</code> header, the caller can say "this is for user X", and the agent believes it without proof from Entra. Speaking for any user you choose is impersonation. That's why no built-in role includes it.</li>
-    <li>We want plain <strong>client-to-client</strong>: the workflow calls as itself. But objectives-agent's hosting layer has one rule: <em>no user ID, no request</em>. It can't tell "user forgot their ID" from "this is an app".</li>
-    <li>The permission is the gate past that rule. It means "this caller is trusted to decide whose state this is". Without a header, the answer is "my own" (the session is scoped to the caller).</li>
-    <li>So we hold the impersonation key but only use it to open our own door. Trade-off: the workflow <em>could</em> name a user if its code sent the header, so give this role only to agents that need it.</li>
-  </ul>
+  <p><strong>Could our workflow code do OBO itself with your token?</strong> No, for two reasons: Foundry doesn't forward the caller's <code>Authorization</code> header to the container, and that token is meant for Foundry, not for our code. The options are:</p>
+  <ol>
+    <li><strong>Let Foundry do it</strong> (the default advice): a tool connection with user delegation, through a toolbox.</li>
+    <li><strong>Let a backend do OBO</strong> and call Graph itself, passing only the <em>data</em> to the agent. No token reaches the agent.</li>
+    <li><strong>Let a backend do OBO and forward token B</strong> in an <code>x-client-*</code> header, only if agent code must call the API directly. The backend also sends <code>x-ms-user-identity</code>, so Foundry knows whose session it is.</li>
+  </ol>
 </div>
 
-<h2>What we saw without the role</h2>
-<pre><code># objectives-agent log, called by the workflow in Foundry
-Creating response ...: has_user_id=False has_call_id=True
+<h2>8 · "Impersonation", and the error that taught us</h2>
+<p>Before A2A, our workflow called objectives-agent over the Responses protocol with its own identity (option B). It was let in, and then failed:</p>
+<pre><code>has_user_id=False
 RuntimeError: Foundry hosted requests require a trusted user ID and call ID.
-Response ... completed: status=failed output_count=0
-POST /responses 1.1" 200</code></pre>
-<p>Locally and via <code>azd invoke</code> it worked: there <em>you</em> were the caller, so the token had a user. The check is in <code>agent_framework_foundry_hosting/_scope.py</code>.</p>
+POST /responses 1.1" 200        # HTTP says OK, the response status says failed</code></pre>
+<p>The Responses host stores sessions <strong>per user</strong>, and an agent token has no user. Locally it worked, because there <em>you</em> were the caller. <code>agent_identity_role.sh</code> was our answer: it creates a custom role that lets a caller <em>say</em> which user a request is for, in the <code>x-ms-user-identity</code> header. Then we moved to A2A, which accepts a caller without a user (<a href="11-a2a-endpoint.html">page 11</a>), so our calls no longer need that role.</p>
+<p>Don't mix up these three:</p>
+<ul>
+  <li><strong><code>user_impersonation</code></strong>: a common name for a delegated <em>scope</em>. Entra has proof of the user.</li>
+  <li><strong><code>UserIdentityImpersonation</code></strong>: the permission in our script. Foundry believes the caller <em>without</em> proof of the user, so give it only to a trusted backend. It selects whose session it is, but gives <strong>no</strong> access to the user's data.</li>
+  <li><strong>Blueprint impersonation</strong>: the blueprint gets a token for its child agent. No human involved.</li>
+</ul>
 
-<div class="note">
-  <p><strong>Not verified yet</strong></p>
-  <ul>
-    <li>That the role fixes an agent → hosted agent call. The docs describe a "middle-tier service", not a calling agent. Test after running the script.</li>
-    <li>Scope: the docs' example uses the <em>account</em>; their text says "project or the specific agent". We use the account.</li>
-  </ul>
-</div>
+<h2>9 · When it fails</h2>
+<div class="table-wrap"><table>
+  <tr><th>You see</th><th>Usually means</th></tr>
+  <tr><td><code>401</code></td><td>No token, expired, or the wrong <code>aud</code></td></tr>
+  <tr><td><code>403</code></td><td>Token is fine, but a role, scope or consent is missing. New role assignments can take about 10 minutes</td></tr>
+  <tr><td><code>AADSTS50013</code></td><td>OBO with a user token meant for another API</td></tr>
+  <tr><td><code>AADSTS82014</code></td><td>Someone tried interactive consent on a child agent identity. Grant it on the blueprint (inheritable permissions)</td></tr>
+  <tr><td><code>interaction_required</code></td><td>The user must do something (MFA, consent). Send it back to the client; don't retry</td></tr>
+  <tr><td>Works locally, fails in Foundry</td><td>Locally the token is <em>you</em>, there it's the <em>agent identity</em>, which starts with no roles</td></tr>
+</table></div>
 
 <div class="exam">
   <p><strong>Exam gotchas</strong></p>
   <ul>
-    <li><strong>Delegated</strong> (user's token, on-behalf-of) vs. <strong>app-only</strong> (agent's own identity). Delegated = least privilege per user. App-only = simpler, works without a user, but the agent's rights apply to everyone.</li>
-    <li>Each hosted agent has its <strong>own</strong> Entra agent identity: not the project's managed identity, and it starts with no roles.</li>
-    <li><strong>"May I call?" ≠ "for whom?"</strong> RBAC lets the call in; the user identity decides whose state it is.</li>
-    <li>A permission's name describes its strongest use, not your use: <code>UserIdentityImpersonation</code> is also what lets an app caller in <em>as itself</em>.</li>
+    <li><strong>Words in the question decide the flow.</strong> "Only the files this user may see" → OBO. "Nightly", "no user present" → client credentials / agent identity. "Desktop app signs in" → authorization code + PKCE. "GitHub, per user" → OAuth identity passthrough.</li>
+    <li><strong>OBO is an exchange, not forwarding.</strong> The user stays the same, the audience changes.</li>
+    <li><strong>Never fall back from OBO to app-only</strong> when it fails: the agent could then show data the user may not see.</li>
+    <li><strong>Delegated = <code>scp</code>, app-only = <code>roles</code></strong> (user tokens can have <code>roles</code> too, but only they have <code>scp</code>).</li>
+    <li><strong>Credentials sit on the blueprint, permissions on the agent identity</strong> (direct or inherited). Prefer managed identity with a federated credential over secrets.</li>
+    <li><strong>One identity per agent</strong> supports Zero Trust: small roles, clear logs, and one stolen agent can't use the rights of the others. A shared project identity gives that up.</li>
+    <li><strong>Assign roles to the object (principal) ID</strong>; use the client ID in OAuth requests.</li>
+    <li><strong>"May I call?" ≠ "for whom?"</strong> RBAC lets the call in; the user identity decides whose data and session it is.</li>
     <li><code>UserIdentityImpersonation</code> is in no built-in role, not even Foundry Owner. Sending <code>x-ms-user-identity</code> without it gives <code>403</code>.</li>
-    <li>Take the user ID from an authenticated identity on the server, never from what a client sends.</li>
-    <li>HTTP 200 from a hosted agent doesn't mean success: check the status and the output.</li>
-    <li>Role assignments can take up to ~10 minutes to take effect.</li>
+    <li>Take the user ID from a validated token on the server, never from what a client sends.</li>
+    <li>HTTP 200 from a hosted agent doesn't mean success: check the response status too.</li>
+    <li>Keep tokens out of prompts, logs, checkpoints and conversation history.</li>
   </ul>
 </div>
-<p class="muted">Sources: learn.microsoft.com <a href="https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/hosted-agents">Hosted agents</a>, <a href="https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-identity">Agent identity</a>, <a href="https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/hosted-agent-permissions">Hosted agent permissions</a>, <a href="https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/isolate-sessions-per-user">Isolate sessions per user</a>, <a href="https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-to-agent-authentication">A2A authentication</a>. Checked Dec 2026.</p>
+
+<div class="note">
+  <p><strong>What we tested</strong></p>
+  <ul>
+    <li>Tested: the claims of our local token (section 2).</li>
+    <li>From the docs only: OBO, the two-step Agent ID exchange, and the Foundry connection types. Our app doesn't use them. We also haven't looked inside the token of a deployed agent.</li>
+    <li>Not tested: whether the custom role fixes the Responses call, and the A2A call between deployed agents (step 6.5).</li>
+  </ul>
+</div>
+<p class="muted">AI-500 skill: "Design and implement authentication flows in a multi-agent solution, including user impersonation, on-behalf-of, API keys, and OAuth 2.0". Sources, learn.microsoft.com: <a href="https://learn.microsoft.com/en-us/graph/overview">Microsoft Graph</a>, <a href="https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-on-behalf-of-flow">OBO flow</a>, <a href="https://learn.microsoft.com/en-us/entra/identity-platform/access-token-claims-reference">Token claims</a>, <a href="https://learn.microsoft.com/en-us/entra/agent-id/agent-oauth-protocols">Choose a protocol for an agent</a>, <a href="https://learn.microsoft.com/en-us/entra/agent-id/agent-blueprint">Blueprints</a>, <a href="https://learn.microsoft.com/en-us/entra/agent-id/agent-identities">Agent identities</a>, <a href="https://learn.microsoft.com/en-us/entra/agent-id/agent-on-behalf-of-oauth-flow">Agent OBO</a>, <a href="https://learn.microsoft.com/en-us/entra/agent-id/agent-autonomous-app-oauth-flow">Agent app-only</a>, <a href="https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-endpoint-authorization">Endpoint authorization</a>, <a href="https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/user-delegation">User delegation</a>, <a href="https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/use-on-behalf-of-flow">Forward user tokens</a>, <a href="https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/mcp-authentication">MCP authentication</a>, <a href="https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/hosted-agent-permissions">Hosted agent permissions</a>, <a href="https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/enable-agent-to-agent-endpoint">Enable incoming A2A</a>. Checked Dec 2026.</p>
 </main>
 </body>
 </html>

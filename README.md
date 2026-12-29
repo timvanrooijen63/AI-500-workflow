@@ -21,19 +21,20 @@ Objectives ─► Skill review ─► Summarizer ─┬─► Study page ─┬�
                  (human)                  └─► Quiz writer ┘
 ```
 
-`azure.yaml` defines three hosted agents:
+`azure.yaml` defines four hosted agents:
 
 | Hosted agent | Code | Notes |
 | --- | --- | --- |
 | `objectives-agent` | `agents/objectives/` | Has its own copy of the Claude key |
 | `summarizer-agent` | `agents/summarizer/` | Has its own copy of the Claude key |
-| `study-material-workflow` | this folder (`hosted_workflow.py`) | Calls both agents over the network; no LLM code of its own |
+| `study-page-agent` | `agents/study_page/` | Has its own copy of the Claude key; the workflow doesn't call it yet |
+| `study-material-workflow` | this folder (`hosted_workflow.py`) | Calls `objectives-agent` and `summarizer-agent` over the network; no LLM code of its own |
 
 ## Requirements
 
 - Python 3.13 and [uv](https://docs.astral.sh/uv/)
 - An existing Azure AI Foundry project, and `az login`
-- An Anthropic API key (for `objectives-agent` and `summarizer-agent`)
+- An Anthropic API key (for `objectives-agent`, `summarizer-agent` and `study-page-agent`)
 - Azure Developer CLI (`azd`) or the Foundry Toolkit in VS Code, to deploy
 
 ## Setup
@@ -81,6 +82,7 @@ After changing dependencies, regenerate what Foundry installs:
 uv export --no-hashes --no-dev --no-emit-project -o requirements.txt
 cp requirements.txt agents/objectives/requirements.txt
 cp requirements.txt agents/summarizer/requirements.txt
+cp requirements.txt agents/study_page/requirements.txt
 ```
 
 ## Study notes
@@ -98,7 +100,8 @@ The design and open questions are in [`docs/design.html`](docs/design.html).
 | `approve_ui.py`, `approve.html` | Local web page to start the workflow and approve the skills |
 | `agents/objectives/` | Self-contained objectives agent, deployed on its own |
 | `agents/summarizer/` | Self-contained summarizer agent; deployed on its own |
+| `agents/study_page/` | Self-contained study page agent; not connected to the workflow yet |
 | `common.py` | `setting()` helper for reading environment variables |
 | `exame.md` | AI-500 study guide; input for the workflow |
-| `azure.yaml` | azd config for all three hosted agents |
+| `azure.yaml` | azd config for all four hosted agents |
 | `docs/` | Study explainers (HTML) |

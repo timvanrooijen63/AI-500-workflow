@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- Second lock on the door: even if a script slips into the page, the browser won't run it,
+     and the page can't load anything from another site. Only CSS inside the page is allowed. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>$topic</title>
+<style>
+  :root { --bg: #f7f7f5; --surface: #fff; --text: #1d1d1f; --muted: #5f6368; --border: #dcdcd8;
+          --accent: #2b6cb0; --accent-soft: #e6effa; --warn: #9a5b00; --warn-soft: #fdf3e1; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #151517; --surface: #1e1e21; --text: #ececec; --muted: #a0a0a8; --border: #34343a;
+            --accent: #7ab3ef; --accent-soft: #1d2c3d; --warn: #f0b45a; --warn-soft: #3a2c16; }
+  }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.6 system-ui, sans-serif; }
+  main { max-width: 820px; margin: 0 auto; padding: 32px 16px 64px; }
+  h2 { margin-top: 32px; }
+  a { color: var(--accent); }
+  code { background: var(--border); padding: 1px 5px; border-radius: 4px; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; vertical-align: top; padding: 8px; border-bottom: 1px solid var(--border); }
+  .gotchas { background: var(--warn-soft); border-left: 4px solid var(--warn); padding: 4px 16px; }
+  /* The classes Claude may use in its drawings. Colors live here, so dark mode works. */
+  svg { width: 100%; height: auto; }
+  svg text { fill: var(--text); font: 14px system-ui, sans-serif; }
+  svg .box { fill: var(--surface); stroke: var(--muted); }
+  svg .hub { fill: var(--accent-soft); stroke: var(--accent); }
+  svg .line { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+  .defs { position: absolute; width: 0; height: 0; }
+</style>
+</head>
+<body>
+<!-- One shared arrowhead, so Claude doesn't have to draw it. -->
+<svg class="defs" aria-hidden="true"><defs>
+  <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+    <path d="M0,0 L10,5 L0,10 z" fill="gray"/></marker>
+</defs></svg>
+<main>
+<h1>$topic</h1>
+$body
+<section class="gotchas"><h2>Exam gotchas</h2><ul>$gotchas</ul></section>
+<h2>Sources</h2>
+$sources
+</main>
+</body>
+</html>

@@ -91,12 +91,15 @@ Every important concept gets a short explainer in `docs/`. This is how I study.
 | `agents/summarizer/summarizer_agent.py` | Summarizer agent, self-contained: instructions, `Summary` (in `default_options`), Learn MCP search tool, `create_agent()`, and `main()` to host it over A2A. |
 | `agents/summarizer/tool_errors.py` | Function middleware for tools: `ToolFallback`, `RetryTools`, `ValidateResults` (reusable; the policy is in `summarizer_agent.py`) |
 | `agents/summarizer/requirements.txt` | What Foundry installs for the summarizer agent (copy of the root export) |
+| `agents/study_page/study_page_agent.py` | Study page agent, self-contained: `Summary` in, whole HTML page out. Claude writes the body, code adds the rest; hosted over A2A. Not called by the workflow yet |
+| `agents/study_page/template.html` | The fixed part of the study page: layout, CSS, Content Security Policy, classes Claude may use in SVG |
+| `agents/study_page/requirements.txt` | What Foundry installs for the study page agent (copy of the root export) |
 | `common.py` | `setting()` helper for the workflow files (agents have their own copy) |
 | `hosted_workflow.py` | Entry point: serves the workflow as a Foundry hosted agent (`ResponsesHostServer`); `to_turn` accepts a new subject or the answer to a paused run; passes the trace ID on to the agents |
 | `.checkpoints/` | Saved terminal runs for `--resume` (created by the script, git-ignored, safe to delete) |
 | `approve_ui.py` | Local web page (:8000) to start the hosted workflow and approve the skills; holds the Azure token, calls the Responses endpoint with streaming and passes each update on, gives each run one trace ID |
 | `approve.html` | The page `approve_ui.py` serves: subject, checkboxes, Approve/Stop; shows the summary as soon as it streams in |
-| `azure.yaml` | azd config: deploys `objectives-agent`, `summarizer-agent` and `study-material-workflow` to the existing Foundry project |
+| `azure.yaml` | azd config: deploys `objectives-agent`, `summarizer-agent`, `study-page-agent` and `study-material-workflow` to the existing Foundry project |
 | `agent_identity_role.sh` | Creates custom role "Foundry Agent User Identity Impersonation" and assigns it to each agent's identity (you run it) |
 | `.agentignore` | Files NOT uploaded on deploy (keeps `exame.md`, skips `.env`, `docs/`, `agents/`, uv files) |
 
@@ -146,4 +149,11 @@ Add a row for every new file.
   - [x] 13.3 `approve.html` shows each result as it arrives (13.2 + 13.3 tested in a browser with faked agents)
   - [ ] 13.4 deploy, then test streaming through Foundry
 - [x] Step 14: memory types, explainer only (`docs/19-memory-types.html`; sources read, nothing built)
+- [ ] Step 15: study page agent (`docs/20-generating-html.html`; = "Step 3a" in `docs/design.html`)
+  - [x] 15.1 agent in `agents/study_page/`, hostable on its own (tested locally with real Claude)
+  - [ ] 15.2 agent middleware: check the HTML (allowed tags, every concept covered), one retry with feedback
+  - [x] 15.1b add it to `azure.yaml` + `.agentignore`
+  - [ ] 15.1c deploy it (and again after 15.2)
+  - [ ] 15.3 workflow calls it over A2A (replaces the dummy), then deploy the workflow
+- [x] Step 16: OAuth 2.0, OBO and Entra Agent ID, explainer only (`docs/10-agent-identity.html`; local token claims tested, the rest from the docs)
 - [ ] Later: agents as workflow steps, routing patterns, run the workflow as a hosted agent, deploy

@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>An agent that writes HTML</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+<nav><a href="index.html">← Workflows</a></nav>
+<h1>20 · An agent that writes HTML</h1>
+<p class="lead">The study page agent returns a document that a browser runs, not data that code can check. Exam skills: "guardrail strategy covering user inputs, tool calls, tool responses, and outputs" and "context management between agents".</p>
+
+<h2>The idea</h2>
+<p><strong>Analogy:</strong> a newspaper. A journalist writes the article, but doesn't design the page or print it. The paper has a fixed layout, and an editor checks the text first. Claude is the journalist. Our code is the layout, and in the next step also the editor.</p>
+<svg viewBox="0 0 720 210" role="img" aria-label="A Summary comes in. Claude writes the body from the topic, concepts and gotchas. Code adds the layout, gotchas and source links, and returns the page.">
+  <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="arrow"/></marker></defs>
+  <rect x="10" y="75" width="120" height="56" rx="8" class="box"/><text x="24" y="99" class="title">Summary</text><text x="24" y="118" class="muted">JSON over A2A</text>
+  <rect x="190" y="15" width="150" height="56" rx="8" class="hub"/><text x="204" y="39" class="title">Claude</text><text x="204" y="58" class="muted">text + SVG drawings</text>
+  <rect x="390" y="15" width="130" height="56" rx="8" class="warnbox"/><text x="404" y="39" class="title">Check</text><text x="404" y="58" class="muted">next step</text>
+  <rect x="390" y="130" width="130" height="56" rx="8" class="box"/><text x="404" y="154" class="title">Template</text><text x="404" y="173" class="muted">code: layout, CSP</text>
+  <rect x="590" y="130" width="120" height="56" rx="8" class="box"/><text x="604" y="154" class="title">HTML page</text><text x="604" y="173" class="muted">one file</text>
+  <path d="M130 90 L188 50" class="line" marker-end="url(#a)"/>
+  <path d="M340 43 L388 43" class="line" marker-end="url(#a)"/>
+  <path d="M455 71 L455 128" class="line" marker-end="url(#a)"/>
+  <path d="M130 115 L388 158" class="line" marker-end="url(#a)"/><text x="190" y="170" class="muted">gotchas, sources</text>
+  <path d="M520 158 L588 158" class="line" marker-end="url(#a)"/>
+</svg>
+
+<h2>1 · Split the work</h2>
+<p>Give the model only what needs creativity. Code does the rest: it's free, and the same every time.</p>
+<pre><code>TEMPLATE.substitute(
+    topic=escape(summary.topic),   # a "&lt;" in the text must show up as a "&lt;", not start a tag
+    body=body,                     # the only part that is NOT escaped: it has to be HTML
+    gotchas="".join(f"&lt;li&gt;{escape(gotcha)}&lt;/li&gt;" for gotcha in summary.gotchas),
+    ...
+)</code></pre>
+<p>Claude doesn't get the source links at all, so it can't change one.</p>
+
+<h2>2 · Model output is untrusted input</h2>
+<p>Text from the web flows through the summary into this page. If it contains hidden instructions (<strong>prompt injection</strong>), Claude could write a <code>&lt;script&gt;</code>. One defence is never enough, so we stack them:</p>
+<table>
+  <tr><th>Layer</th><th>What it does</th><th>Status</th></tr>
+  <tr><td>Instructions</td><td>Tell Claude which tags are allowed</td><td>Built. A request, not a guarantee</td></tr>
+  <tr><td>Check in code</td><td>Refuse every tag that isn't on the list</td><td>Next step</td></tr>
+  <tr><td>Content Security Policy</td><td>The browser refuses scripts and anything from other sites</td><td>Built, in <code>template.html</code></td></tr>
+</table>
+<div class="note"><strong>Seen in our first run:</strong> the instructions say "only rect, circle, line, path, text and g". Claude added its own <code>&lt;defs&gt;</code> and <code>&lt;marker&gt;</code> anyway. Harmless here, but it shows why instructions alone are not a guardrail.</div>
+<p>We also put a script, an <code>onerror</code> handler and an external image in a page ourselves. With the policy, the browser blocked all three.</p>
+
+<h2>3 · Grounding</h2>
+<p>The agent may explain and compare, but not add technical facts. It has no search tool, so the page can't go deeper than the summary. Code can check that a concept is <em>mentioned</em>. Whether the explanation is <em>true</em> takes a person or a judge model.</p>
+
+<h2>4 · Output budget</h2>
+<p>Agent Framework's default for Claude is 1,024 output tokens. Our small test page (2 concepts) used 1,842. We set the limit to 16,000 and check that Claude really finished:</p>
+<pre><code>if response.finish_reason != "stop":   # "length" = cut off at MAX_TOKENS: half a page
+    raise RuntimeError(...)</code></pre>
+<p>This matters more here than with JSON. Half a JSON object can't be parsed, so it fails loudly. A browser shows half an HTML page without complaining.</p>
+
+<div class="exam">
+  <p><strong>Exam gotchas</strong></p>
+  <ul>
+    <li>A rule in the prompt is not a guardrail. A guardrail is enforced <em>outside</em> the model.</li>
+    <li>Guardrails belong at several points: user input, tool calls, tool responses and <strong>output</strong>.</li>
+    <li>Data for the next step → <strong>structured output</strong>. A document for a person → free text, with your own checks.</li>
+    <li>Valid is not safe: a page with a <code>&lt;script&gt;</code> is perfectly valid HTML.</li>
+    <li>Answer stops halfway → look at the finish reason and the token limit first, not at the prompt.</li>
+    <li>Pass the next agent only what it needs: fewer tokens, and less that can go wrong.</li>
+  </ul>
+</div>
+
+<h2>Sources</h2>
+<p class="muted">Tested locally (Dec 2026) with the real Claude Haiku 5.5: one page over A2A, and the finish reason with a limit of 200 tokens. The policy was tested in a browser with a page we made ourselves. Not tested: a real prompt injection, and anything in Foundry.</p>
+<ul>
+  <li><a href="https://platform.claude.com/docs/en/models/haiku-5-5/overview">Claude Haiku 5.5: limits</a></li>
+  <li>The 1,024 default: <code>agent_framework_anthropic/_chat_client.py</code> in the installed package</li>
+</ul>
+</main>
+</body>
+</html>

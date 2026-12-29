@@ -1,7 +1,8 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/Azure/azure-dev/main/schemas/v1.0/azure.yaml.json
-# Deploys three independent hosted agents to the existing Foundry project: objectives-agent
-#   (agents/objectives/), summarizer-agent (agents/summarizer/) and study-material-workflow (this folder).
-# The workflow calls the other two over the network (A2A protocol).
+# Deploys four independent hosted agents to the existing Foundry project: objectives-agent
+#   (agents/objectives/), summarizer-agent (agents/summarizer/), study-page-agent
+#   (agents/study_page/) and study-material-workflow (this folder).
+# The workflow calls the first two over the network (A2A protocol); study-page-agent comes next.
 # Based on ../hosted-agent/azure.yaml.
 
 infra:
@@ -91,6 +92,47 @@ services:
                 - id: summarize-subject
                   name: Summarize a study subject
                   description: Given a subject and exam skills, returns JSON {topic, key_concepts, gotchas, sources}.
+        uses:
+            - ai-project
+    # Third independent agent, same setup: own folder, own identity. The workflow doesn't call it yet.
+    study-page-agent:
+        codeConfiguration:
+            dependencyResolution: remote_build  # Foundry installs agents/study_page/requirements.txt
+            entryPoint: study_page_agent.py
+            runtime: python_3_13
+        container:
+            resources:
+                cpu: "0.5"
+                memory: 1.0Gi
+        description: Writes an HTML study page for exam AI-500 from a summary. Claude Haiku via the Anthropic API.
+        environmentVariables:
+            - name: CLAUDE_API_KEY
+              value: ${CLAUDE_API_KEY}
+        host: azure.ai.agent
+        kind: hosted
+        language: python
+        name: study-page-agent
+        project: agents/study_page               # only this folder is uploaded
+        # What the CONTAINER speaks: native A2A v1.0 (A2AAgentServerHost serves /a2a).
+        protocols:
+            - protocol: a2a
+              version: 1.0.0
+        # The public endpoint: which doors Foundry opens, and who may knock.
+        # a2a = the agent-to-agent door. Foundry requires responses to stay enabled next to it.
+        # Apply without a new version: azd ai agent endpoint update study-page-agent
+        agentEndpoint:
+            protocols:
+                - responses
+                - a2a
+            authorizationSchemes:
+                - type: Entra
+        # Discovery card other agents read (GET .../a2a/.well-known/agent-card.json).
+        agentCard:
+            description: Writes an HTML study page for exam AI-500 from a summary.
+            skills:
+                - id: write-study-page
+                  name: Write a study page
+                  description: Given JSON {topic, key_concepts, gotchas, sources}, returns a complete HTML page.
         uses:
             - ai-project
     study-material-workflow:
