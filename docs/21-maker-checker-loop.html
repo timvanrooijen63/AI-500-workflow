@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Maker-checker: a loop in a workflow</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+<nav><a href="index.html">← Workflows</a></nav>
+<h1>21 · Maker-checker: a loop in a workflow</h1>
+<p class="lead">One step writes, another checks, and rejected work goes back with feedback. Also called evaluator-optimizer.</p>
+
+<h2>The idea</h2>
+<p><strong>Analogy:</strong> an exam author and a colleague who tests the exam first. The colleague sends it back with notes. After three rounds they stop, because the exam has to be printed.</p>
+<svg viewBox="0 0 720 200" role="img" aria-label="The quiz writer sends a draft to the quiz checker. A rejected draft with attempts left goes back to the writer with feedback. Otherwise it goes on to the quiz renderer.">
+  <defs><marker id="l" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="arrow"/></marker></defs>
+  <rect x="10" y="50" width="160" height="50" rx="8" class="hub"/><text x="26" y="72" class="title">quiz_writer</text><text x="26" y="89" class="muted">the maker</text>
+  <rect x="280" y="50" width="160" height="50" rx="8" class="hub"/><text x="296" y="72" class="title">quiz_checker</text><text x="296" y="89" class="muted">the checker</text>
+  <rect x="550" y="50" width="160" height="50" rx="8" class="box"/><text x="566" y="72" class="title">quiz_renderer</text><text x="566" y="89" class="muted">code</text>
+  <path d="M170 75 L278 75" class="line" marker-end="url(#l)"/><text x="190" y="66" class="muted">QuizDraft</text>
+  <path d="M440 75 L548 75" class="line" marker-end="url(#l)"/><text x="457" y="66" class="muted">QuizReview</text>
+  <path d="M360 100 L360 145 L90 145 L90 102" class="dash" marker-end="url(#l)"/>
+  <text x="112" y="164" class="muted">rejected and attempts left: back, with feedback</text>
+  <text x="457" y="120" class="muted">approved, or out of attempts</text>
+</svg>
+<p>A loop needs four things:</p>
+<ul>
+  <li><strong>A checker</strong> that is separate from the maker.</li>
+  <li><strong>Feedback</strong>: what is wrong, not only "no".</li>
+  <li><strong>A limit</strong> on the number of attempts.</li>
+  <li><strong>A plan for when the limit is reached.</strong></li>
+</ul>
+
+<h2>In our app</h2>
+<p>A loop is nothing special to the engine: it is just an edge that points back. The <strong>switch-case edge</strong> works like if/else and picks exactly one target.</p>
+<pre><code># study_material_workflow.py
+def needs_rewrite(review: QuizReview) -&gt; bool:
+    return bool(review.problems) and review.draft.attempt &lt; MAX_QUIZ_ATTEMPTS
+
+.add_edge(quiz_writer, quiz_checker)
+.add_switch_case_edge_group(
+    quiz_checker,
+    [
+        Case(condition=needs_rewrite, target=quiz_writer),  # back: this makes it a loop
+        Default(target=quiz_renderer),                      # approved, or out of attempts
+    ],
+)</code></pre>
+<ul>
+  <li><strong>The checker judges, the edge routes.</strong> The checker doesn't know where its verdict goes.</li>
+  <li><strong>The writer has two handlers.</strong> A <code>Summary</code> starts <code>write</code>, a <code>QuizReview</code> starts <code>rewrite</code>. The message type decides.</li>
+  <li><strong>The attempt number travels in the message</strong>, so it is in every checkpoint. We resumed from halfway the loop, and it continued with attempt 2.</li>
+</ul>
+<p>A real run. Claude had put a wrong answer in the key, and the checker found it:</p>
+<pre><code>[ 0.1s] quiz_writer    attempt 1
+[13.5s] quiz_checker   attempt 1: rejected
+[13.5s]                - Question 1: the key says option 2, the checker found [1]. ...
+[13.5s] quiz_writer    attempt 2, fixing 1 problem(s)
+[24.8s] quiz_checker   attempt 2: approved
+[24.8s] quiz_renderer  rendering
+[24.8s] publisher      got 2 results</code></pre>
+<p>The publisher's fan-in (<a href="03-fan-out-fan-in.html">page 3</a>) waits however many rounds the loop takes. Only the renderer connects to it, so rejected drafts never arrive there.</p>
+
+<h2>Two limits, two jobs</h2>
+<div class="table-wrap"><table>
+  <tr><th></th><th>Our <code>MAX_QUIZ_ATTEMPTS</code></th><th>The engine's <code>max_iterations</code></th></tr>
+  <tr><td>Counts</td><td>Rounds of this loop</td><td>Supersteps of the whole workflow (default 100)</td></tr>
+  <tr><td>When reached</td><td>The run continues with the last draft</td><td><code>WorkflowConvergenceException</code>: the run fails</td></tr>
+  <tr><td>Use it as</td><td>The normal way out</td><td>The emergency brake</td></tr>
+</table></div>
+<p>With only the emergency brake, one stubborn quiz also costs you the study page: the publisher never runs.</p>
+<p><strong>Out of attempts?</strong> We publish the quiz with a visible warning. Alternatives: drop the doubtful questions, ask a human (<a href="13-human-in-the-loop.html">page 13</a>), or stop the run. Choose by how much harm a wrong answer does. Try it: set <code>MAX_QUIZ_ATTEMPTS = 1</code>.</p>
+
+<h2>How our checker works</h2>
+<ol>
+  <li><strong>Code first.</strong> Five questions, four different options, an answer that exists? If not, the quiz goes back without a call to the checking agent.</li>
+  <li><strong>The agent takes the quiz blind.</strong> It gets the summary and the questions, but not the answer key. If you show the key and ask "is this correct?", a model can simply agree.</li>
+  <li><strong>It returns every option it finds correct.</strong> So a question with two right answers, or none, shows up too.</li>
+  <li><strong>Code compares</strong> that with the key. No answer for a question counts as a problem, not as approved.</li>
+</ol>
+<pre><code># study_material_workflow.py
+elif set(answer.correct_options) != {q.correct_index}:
+    problems.append(f"Question {number}: the key says option {q.correct_index}, "
+                    f"the checker found ... {answer.reason}")   # the reason is the feedback</code></pre>
+<p>The agents remember nothing between calls (<a href="12-state-management.html">page 12</a>). So a rewrite message holds everything: the summary, the old quiz and the problems.</p>
+<p><strong>We tested it</strong> with three planted mistakes: a wrong key, two right options and no right option. It found all three, twice, and left the two good questions alone. That is a small test, not proof.</p>
+<p><strong>Its limits:</strong> it only sees the summary, so it can't find mistakes in the summary itself. And maker and checker use the same model, so they can share the same blind spot.</p>
+
+<h2>Lesson: nested structured output</h2>
+<p>Our first real call failed: <code>400 ... For 'object' type, 'additionalProperties' must be explicitly set to false</code>. Anthropic requires that setting on <em>every</em> object in the schema, but the framework only adds it to the outer one. <code>Summary</code> is flat, so it always worked. A <code>Quiz</code> holds a list of <code>QuizQuestion</code> objects, so the inner class has to say it itself:</p>
+<pre><code>class QuizQuestion(BaseModel):
+    model_config = ConfigDict(extra="forbid")   # becomes "additionalProperties": false</code></pre>
+
+<div class="exam">
+  <p><strong>Exam gotchas</strong></p>
+  <ul>
+    <li>Skill areas: "control loops", "LLM-as-a-judge" and "optimizing token usage, including loop controls".</li>
+    <li>"Improve the output until it meets the criteria" → <strong>maker-checker</strong>. "Do these steps in order" → sequential.</li>
+    <li>Every loop needs an exit condition <strong>and</strong> a maximum. A model alone may never say "good enough".</li>
+    <li>Every extra round costs a maker call and a checker call. If code can check it, don't use a model.</li>
+    <li>Checking inside the run improves <em>this</em> answer. Evaluation in Foundry (<a href="15-observability.html">page 15</a>) measures quality over <em>many</em> runs.</li>
+    <li>A new executor or edge changes the graph. Old checkpoints then no longer fit, so runs that wait for a human can't continue after you deploy.</li>
+  </ul>
+</div>
+
+<h2>Sources</h2>
+<p class="muted">Tested locally (Dec 2026, core 1.27.0) with the real quiz agents on Claude Haiku and faked objectives and summarizer agents: three full runs (one needed a rewrite) and the planted mistakes. Tested without a model: the attempt limit, a wrong quiz shape and resuming halfway. Hitting <code>max_iterations</code> was tested in a separate small workflow. Read in the installed packages: <code>_workflow_builder.py</code> and <code>_edge.py</code> (switch-case), <code>_runner.py</code> (the exception, and the graph check on checkpoints), <code>agent_framework_anthropic/_chat_client.py</code> (the schema). The advice on good checkers and the exam mapping are our own reasoning. Not tested: the loop in Foundry.</p>
+</main>
+</body>
+</html>

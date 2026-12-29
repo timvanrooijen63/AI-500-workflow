@@ -48,9 +48,9 @@ class Summary(BaseModel):
     gotchas: list[str]
     sources: list[str]      # real links from Microsoft Learn, checked by code
 
-# proposed, not built yet
-
+# agents/quiz_writer/quiz_writer_agent.py (built)
 class QuizQuestion(BaseModel):
+    model_config = ConfigDict(extra="forbid")   # needed for a nested model, see page 21
     question: str
     options: list[str]      # 4 options
     correct_index: int

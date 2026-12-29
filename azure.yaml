@@ -1,8 +1,8 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/Azure/azure-dev/main/schemas/v1.0/azure.yaml.json
-# Deploys four independent hosted agents to the existing Foundry project: objectives-agent
-#   (agents/objectives/), summarizer-agent (agents/summarizer/), study-page-agent
-#   (agents/study_page/) and study-material-workflow (this folder).
-# The workflow calls the first two over the network (A2A protocol); study-page-agent comes next.
+# Deploys six independent hosted agents to the existing Foundry project: objectives-agent,
+#   summarizer-agent, study-page-agent, quiz-writer-agent, quiz-checker-agent (each in its own
+#   folder under agents/) and study-material-workflow (this folder).
+# The workflow calls the others over the network (A2A protocol), except study-page-agent: that comes next.
 # Based on ../hosted-agent/azure.yaml.
 
 infra:
@@ -135,6 +135,88 @@ services:
                   description: Given JSON {topic, key_concepts, gotchas, sources}, returns a complete HTML page.
         uses:
             - ai-project
+    # Fourth independent agent, same setup: own folder, own identity.
+    quiz-writer-agent:
+        codeConfiguration:
+            dependencyResolution: remote_build  # Foundry installs agents/quiz_writer/requirements.txt
+            entryPoint: quiz_writer_agent.py
+            runtime: python_3_13
+        container:
+            resources:
+                cpu: "0.5"
+                memory: 1.0Gi
+        description: Writes a multiple-choice quiz for exam AI-500 from a summary. Claude Haiku via the Anthropic API.
+        environmentVariables:
+            - name: CLAUDE_API_KEY
+              value: ${CLAUDE_API_KEY}
+        host: azure.ai.agent
+        kind: hosted
+        language: python
+        name: quiz-writer-agent
+        project: agents/quiz_writer               # only this folder is uploaded
+        # What the CONTAINER speaks: native A2A v1.0 (A2AAgentServerHost serves /a2a).
+        protocols:
+            - protocol: a2a
+              version: 1.0.0
+        # The public endpoint: which doors Foundry opens, and who may knock.
+        # a2a = the agent-to-agent door. Foundry requires responses to stay enabled next to it.
+        # Apply without a new version: azd ai agent endpoint update quiz-writer-agent
+        agentEndpoint:
+            protocols:
+                - responses
+                - a2a
+            authorizationSchemes:
+                - type: Entra
+        # Discovery card other agents read (GET .../a2a/.well-known/agent-card.json).
+        agentCard:
+            description: Writes a multiple-choice quiz for exam AI-500 from a summary.
+            skills:
+                - id: write-quiz
+                  name: Write a quiz
+                  description: Given a summary (and optionally a previous quiz with problems), returns JSON with 5 questions.
+        uses:
+            - ai-project
+    # Fifth independent agent, same setup: own folder, own identity.
+    quiz-checker-agent:
+        codeConfiguration:
+            dependencyResolution: remote_build  # Foundry installs agents/quiz_checker/requirements.txt
+            entryPoint: quiz_checker_agent.py
+            runtime: python_3_13
+        container:
+            resources:
+                cpu: "0.5"
+                memory: 1.0Gi
+        description: Takes a multiple-choice quiz without seeing the answer key. Claude Haiku via the Anthropic API.
+        environmentVariables:
+            - name: CLAUDE_API_KEY
+              value: ${CLAUDE_API_KEY}
+        host: azure.ai.agent
+        kind: hosted
+        language: python
+        name: quiz-checker-agent
+        project: agents/quiz_checker               # only this folder is uploaded
+        # What the CONTAINER speaks: native A2A v1.0 (A2AAgentServerHost serves /a2a).
+        protocols:
+            - protocol: a2a
+              version: 1.0.0
+        # The public endpoint: which doors Foundry opens, and who may knock.
+        # a2a = the agent-to-agent door. Foundry requires responses to stay enabled next to it.
+        # Apply without a new version: azd ai agent endpoint update quiz-checker-agent
+        agentEndpoint:
+            protocols:
+                - responses
+                - a2a
+            authorizationSchemes:
+                - type: Entra
+        # Discovery card other agents read (GET .../a2a/.well-known/agent-card.json).
+        agentCard:
+            description: Takes a multiple-choice quiz without seeing the answer key.
+            skills:
+                - id: check-quiz
+                  name: Take a quiz
+                  description: Given a summary and numbered questions, returns JSON with all correct options per question.
+        uses:
+            - ai-project
     study-material-workflow:
         codeConfiguration:
             dependencyResolution: remote_build  # Foundry installs requirements.txt
@@ -144,7 +226,7 @@ services:
             resources:
                 cpu: "0.5"
                 memory: 1.0Gi
-        description: AI-500 study material workflow (Agent Framework workflow); calls objectives-agent and summarizer-agent.
+        description: AI-500 study material workflow (Agent Framework workflow); calls the objectives, summarizer and quiz agents.
         environmentVariables:
             # Where to find the other agents. No Claude key: this agent never calls Claude itself.
             - name: FOUNDRY_PROJECT_ENDPOINT

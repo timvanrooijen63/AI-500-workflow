@@ -13,28 +13,32 @@ You give it a study subject (e.g. `human-in-the-loop`). The workflow then:
    `objectives-agent` (Claude Haiku) to pick the relevant ones. Code validates the result.
 2. **Skill review**: pauses until you say which skills to keep (human-in-the-loop, every run).
 3. **Summarizer**: asks `summarizer-agent` (Claude Haiku) for a structured summary.
-4. **Fan-out**: *Study page* and *Quiz writer* run in parallel *(dummies)*.
-5. **Fan-in**: *Publisher* waits for both and combines the results *(dummy)*.
+4. **Fan-out**: *Study page* *(still a dummy)* and *Quiz writer* (`quiz-writer-agent`) run in parallel.
+5. **Loop**: `quiz-checker-agent` takes the quiz without the answer key. Code compares the answers, and
+   sends a bad quiz back to the writer, 3 attempts at most.
+6. **Fan-in**: *Publisher* waits for both and combines the results as text.
 
 ```
-Objectives ─► Skill review ─► Summarizer ─┬─► Study page ─┬─► Publisher
-                 (human)                  └─► Quiz writer ┘
+Objectives ─► Skill review ─► Summarizer ─┬─► Study page ───────────────────────────────────┬─► Publisher
+                 (human)                  └─► Quiz writer ◄─► Quiz checker ─► Quiz renderer ┘
 ```
 
-`azure.yaml` defines four hosted agents:
+`azure.yaml` defines six hosted agents:
 
 | Hosted agent | Code | Notes |
 | --- | --- | --- |
 | `objectives-agent` | `agents/objectives/` | Has its own copy of the Claude key |
 | `summarizer-agent` | `agents/summarizer/` | Has its own copy of the Claude key |
 | `study-page-agent` | `agents/study_page/` | Has its own copy of the Claude key; the workflow doesn't call it yet |
-| `study-material-workflow` | this folder (`hosted_workflow.py`) | Calls `objectives-agent` and `summarizer-agent` over the network; no LLM code of its own |
+| `quiz-writer-agent` | `agents/quiz_writer/` | Has its own copy of the Claude key |
+| `quiz-checker-agent` | `agents/quiz_checker/` | Has its own copy of the Claude key |
+| `study-material-workflow` | this folder (`hosted_workflow.py`) | Calls the objectives, summarizer and quiz agents over the network; no LLM code of its own |
 
 ## Requirements
 
 - Python 3.13 and [uv](https://docs.astral.sh/uv/)
 - An existing Azure AI Foundry project, and `az login`
-- An Anthropic API key (for `objectives-agent`, `summarizer-agent` and `study-page-agent`)
+- An Anthropic API key (for the agents in `agents/`)
 - Azure Developer CLI (`azd`) or the Foundry Toolkit in VS Code, to deploy
 
 ## Setup
@@ -51,6 +55,12 @@ az login
 # The workflow once, from the command line (subject is optional)
 # To use a local summarizer instead of the deployed one, start it in a second terminal: uv run agents/summarizer/summarizer_agent.py
 SUMMARIZER_A2A_URL=http://localhost:8088/a2a uv run study_material_workflow.py "human-in-the-loop"
+
+# The same for the quiz agents (PORT, because 8088 can only be used once)
+PORT=8091 uv run agents/quiz_writer/quiz_writer_agent.py     # second terminal
+PORT=8092 uv run agents/quiz_checker/quiz_checker_agent.py   # third terminal
+QUIZ_WRITER_A2A_URL=http://localhost:8091/a2a QUIZ_CHECKER_A2A_URL=http://localhost:8092/a2a \
+  uv run study_material_workflow.py "human-in-the-loop"
 
 # Stopped or crashed? Continue from the newest checkpoint (add an id for an earlier one)
 SUMMARIZER_A2A_URL=http://localhost:8088/a2a uv run study_material_workflow.py --resume
@@ -83,6 +93,8 @@ uv export --no-hashes --no-dev --no-emit-project -o requirements.txt
 cp requirements.txt agents/objectives/requirements.txt
 cp requirements.txt agents/summarizer/requirements.txt
 cp requirements.txt agents/study_page/requirements.txt
+cp requirements.txt agents/quiz_writer/requirements.txt
+cp requirements.txt agents/quiz_checker/requirements.txt
 ```
 
 ## Study notes
@@ -101,7 +113,9 @@ The design and open questions are in [`docs/design.html`](docs/design.html).
 | `agents/objectives/` | Self-contained objectives agent, deployed on its own |
 | `agents/summarizer/` | Self-contained summarizer agent; deployed on its own |
 | `agents/study_page/` | Self-contained study page agent; not connected to the workflow yet |
+| `agents/quiz_writer/` | Self-contained quiz writer agent (the maker), deployed on its own |
+| `agents/quiz_checker/` | Self-contained quiz checker agent (the checker), deployed on its own |
 | `common.py` | `setting()` helper for reading environment variables |
 | `exame.md` | AI-500 study guide; input for the workflow |
-| `azure.yaml` | azd config for all four hosted agents |
+| `azure.yaml` | azd config for all six hosted agents |
 | `docs/` | Study explainers (HTML) |

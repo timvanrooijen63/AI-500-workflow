@@ -1,11 +1,11 @@
 """Study material workflow: all executors, message types and edges.
 
-Objectives and Summarizer are real, the rest are dummies.
+Everything is real, except the Study page (its agent exists, but isn't connected yet).
 
 Shows:
 - Executors (classes with an @handler) and edges between them.
-- Multi-agent: Objectives and Summarizer each call a SEPARATELY DEPLOYED hosted agent
-  ("objectives-agent", "summarizer-agent") over the network (A2AAgent, A2A protocol).
+- Multi-agent: Objectives, Summarizer, Quiz writer and Quiz checker each call a SEPARATELY
+  DEPLOYED hosted agent ("objectives-agent", ...) over the network (A2AAgent, A2A protocol).
   This workflow has no LLM code of its own.
 - Objectives: code reads the exam skills from exame.md, the remote agent picks the
   relevant ones by NUMBER (JSON), and code validates those numbers.
@@ -13,16 +13,17 @@ Shows:
 - Human-in-the-loop: SkillReview pauses EVERY run until a person says which skills to keep.
 - Sequential steps: Objectives -> SkillReview -> Summarizer.
 - Fan-out: the summary goes to the Study page AND the Quiz writer at the same time.
+- Loop (maker-checker): the Quiz checker sends a bad quiz back to the Quiz writer, 3 attempts at most.
+  The checking agent doesn't see the answer key; code compares its answers with the key.
 - Fan-in: the Publisher waits for both branches and gets a list of their results.
 - Intermediate output: the Summarizer also shows its Summary to the caller, before the run is done.
 
 Needs FOUNDRY_PROJECT_ENDPOINT in .env and `az login` (the calls to the agents use your
 Azure identity; in Foundry they use the workflow's own agent identity).
-Optional OBJECTIVES_A2A_URL / SUMMARIZER_A2A_URL override where an agent lives, e.g. a local copy:
-      SUMMARIZER_A2A_URL=http://localhost:8088/a2a uv run study_material_workflow.py rag
-
-The dummy steps just build a string, so you can watch how messages flow. The fake
-1-second "work" in the two branches shows that they run in parallel (total ~1 s, not ~2 s).
+Optional OBJECTIVES_A2A_URL / SUMMARIZER_A2A_URL / QUIZ_WRITER_A2A_URL / QUIZ_CHECKER_A2A_URL
+override where an agent lives, e.g. a local copy (PORT picks another port than 8088):
+      PORT=8091 uv run agents/quiz_writer/quiz_writer_agent.py
+      QUIZ_WRITER_A2A_URL=http://localhost:8091/a2a uv run study_material_workflow.py rag
 
 Run:  uv run study_material_workflow.py "human-in-the-loop"
       (the subject is optional; without it a default subject is used)
@@ -41,6 +42,8 @@ from pathlib import Path
 from typing import Never
 
 from agent_framework import (
+    Case,
+    Default,
     Executor,
     FileCheckpointStorage,
     Workflow,
@@ -64,6 +67,8 @@ START = time.perf_counter()
 # The `name:` of each agent's service in azure.yaml.
 OBJECTIVES_AGENT = "objectives-agent"
 SUMMARIZER_AGENT = "summarizer-agent"
+QUIZ_WRITER_AGENT = "quiz-writer-agent"
+QUIZ_CHECKER_AGENT = "quiz-checker-agent"
 
 # One credential for the whole process: az login locally, managed identity in Foundry.
 # It caches tokens, so creating one per run would fetch a new token every time.
@@ -134,6 +139,35 @@ class Summary(BaseModel):
     sources: list[str]  # Microsoft Learn pages; the agent checked that its search returned them
 
 
+class QuizQuestion(BaseModel):
+    """One question from quiz-writer-agent (COPY of the class in agents/quiz_writer/)."""
+
+    question: str
+    options: list[str]
+    correct_index: int  # position in options, starting at 0
+    explanation: str
+
+
+class Quiz(BaseModel):
+    """The JSON quiz-writer-agent answers with."""
+
+    questions: list[QuizQuestion]
+
+
+class CheckedQuestion(BaseModel):
+    """One answer from quiz-checker-agent (COPY of the class in agents/quiz_checker/)."""
+
+    question: int  # starting at 1
+    reason: str
+    correct_options: list[int]  # ALL options it finds correct; a good question has exactly one
+
+
+class QuizAnswers(BaseModel):
+    """The JSON quiz-checker-agent answers with."""
+
+    answers: list[CheckedQuestion]
+
+
 # --- Messages that travel over the edges. -------------------------------------
 @dataclass
 class StudyObjectives:
@@ -149,12 +183,32 @@ class ReviewDecision(BaseModel):
     keep: list[int]  # empty = stop the run
 
 
+@dataclass
+class QuizDraft:
+    """What the Quiz writer sends to the checker."""
+
+    summary: Summary  # travels along, because a rewrite needs it again
+    questions: list[QuizQuestion]
+    attempt: int  # in the message, not on `self`: so it's in every checkpoint
+
+
+@dataclass
+class QuizReview:
+    """The checker's verdict. Goes BACK to the writer, or on to the renderer."""
+
+    draft: QuizDraft
+    problems: list[str]  # empty = approved
+
+
 # Checkpoints store messages with pickle, and only rebuild ALLOWLISTED types (loading a pickle
 # can run code). The hosted agent checkpoints after every superstep, so every custom message
 # type must be registered, or the run fails at superstep 2.
 register_checkpoint_type(StudyObjectives)
 register_checkpoint_type(ReviewDecision)
 register_checkpoint_type(Summary)
+register_checkpoint_type(QuizQuestion)  # travels inside QuizDraft
+register_checkpoint_type(QuizDraft)
+register_checkpoint_type(QuizReview)
 
 
 # --- Step 1: code reads exame.md, the Objectives agent picks, code validates. ---
@@ -293,21 +347,139 @@ class StudyPage(Executor):
         await ctx.send_message(f"<study page for {summary.topic}: {len(summary.key_concepts)} concepts>")
 
 
-# --- Step 3b + 4b: branch B has two steps. ---------------------------------
+# --- Step 3b + 4b: branch B. Writer and checker form a loop, then the renderer. ---
+MAX_QUIZ_ATTEMPTS = 3  # loop control: every round costs two agent calls
+QUIZ_SIZE = 5
+OPTIONS = "ABCD"
+
+
 class QuizWriter(Executor):
+    """The maker. Two handlers: the message TYPE decides which one runs."""
+
+    def __init__(self, agent: A2AAgent, id: str):
+        super().__init__(id=id)
+        self.agent = agent
+
     @handler
-    async def run(self, summary: Summary, ctx: WorkflowContext[str]) -> None:
-        log("quiz_writer", "start")
-        await asyncio.sleep(1)
-        log("quiz_writer", "done")
-        await ctx.send_message(f"5 questions about {summary.topic}")
+    async def write(self, summary: Summary, ctx: WorkflowContext[QuizDraft]) -> None:
+        log("quiz_writer", "attempt 1")
+        questions = await self.ask_agent(f"Summary:\n{summary_text(summary)}")
+        await ctx.send_message(QuizDraft(summary=summary, questions=questions, attempt=1))
+
+    @handler
+    async def rewrite(self, review: QuizReview, ctx: WorkflowContext[QuizDraft]) -> None:
+        draft = review.draft
+        log("quiz_writer", f"attempt {draft.attempt + 1}, fixing {len(review.problems)} problem(s)")
+        # The agent remembers nothing between calls, so send everything: summary, old quiz, feedback.
+        questions = await self.ask_agent(
+            f"Summary:\n{summary_text(draft.summary)}\n\n"
+            f"Your previous quiz:\n{Quiz(questions=draft.questions).model_dump_json()}\n\n"
+            "Problems to fix (question and option numbers as the checker saw them: "
+            "questions start at 1, options at 0):\n" + "\n".join(f"- {p}" for p in review.problems)
+        )
+        await ctx.send_message(QuizDraft(summary=draft.summary, questions=questions, attempt=draft.attempt + 1))
+
+    async def ask_agent(self, prompt: str) -> list[QuizQuestion]:
+        response = await self.agent.run(prompt)
+        if not response.text:
+            problem = f"{QUIZ_WRITER_AGENT} returned no output over A2A"
+            log("quiz_writer", problem)
+            raise RuntimeError(problem)
+        return Quiz.model_validate_json(response.text).questions
+
+
+class QuizChecker(Executor):
+    """The checker. Finds problems; the edge below decides where the review goes."""
+
+    def __init__(self, agent: A2AAgent, id: str):
+        super().__init__(id=id)
+        self.agent = agent
+
+    @handler
+    async def run(self, draft: QuizDraft, ctx: WorkflowContext[QuizReview]) -> None:
+        # Code first: it's free. A quiz with the wrong shape isn't worth an agent call.
+        problems = shape_problems(draft.questions) or await self.answer_problems(draft)
+        log("quiz_checker", f"attempt {draft.attempt}: {'rejected' if problems else 'approved'}")
+        for problem in problems:
+            log("", f"- {problem}")
+        await ctx.send_message(QuizReview(draft=draft, problems=problems))
+
+    async def answer_problems(self, draft: QuizDraft) -> list[str]:
+        """Let the agent take the quiz without the answer key, then compare in code."""
+        quiz = "\n\n".join(
+            f"Question {number}: {q.question}\n" + "\n".join(f"  {i}. {o}" for i, o in enumerate(q.options))
+            for number, q in enumerate(draft.questions, start=1)
+        )  # no correct_index and no explanation: both would give the answer away
+        response = await self.agent.run(f"Summary:\n{summary_text(draft.summary)}\n\n{quiz}")
+        if not response.text:
+            problem = f"{QUIZ_CHECKER_AGENT} returned no output over A2A"
+            log("quiz_checker", problem)
+            raise RuntimeError(problem)
+        answers = {a.question: a for a in QuizAnswers.model_validate_json(response.text).answers}
+        return compare_with_key(draft.questions, answers)
+
+
+def summary_text(summary: Summary) -> str:
+    """The summary as JSON, without the links: neither quiz agent can open them."""
+    return summary.model_dump_json(exclude={"sources"})
+
+
+def shape_problems(questions: list[QuizQuestion]) -> list[str]:
+    """What code can check by itself. JSON output guarantees the fields, not how many there are."""
+    problems = []
+    if len(questions) != QUIZ_SIZE:
+        problems.append(f"The quiz has {len(questions)} questions, it must have {QUIZ_SIZE}.")
+    for number, q in enumerate(questions, start=1):
+        if len(q.options) != len(OPTIONS):
+            problems.append(f"Question {number}: has {len(q.options)} options, it must have {len(OPTIONS)}.")
+        if len({option.strip().lower() for option in q.options}) != len(q.options):
+            problems.append(f"Question {number}: two options are the same.")
+        if not 0 <= q.correct_index < len(q.options):
+            problems.append(f"Question {number}: correct_index {q.correct_index} does not exist.")
+    return problems
+
+
+def compare_with_key(questions: list[QuizQuestion], answers: dict[int, CheckedQuestion]) -> list[str]:
+    """A question is fine only if the checker found exactly one correct option: the one in the key."""
+    problems = []
+    for number, q in enumerate(questions, start=1):
+        answer = answers.get(number)
+        if answer is None:  # not checked is not the same as approved
+            problems.append(f"Question {number}: the checker gave no answer.")
+        elif set(answer.correct_options) != {q.correct_index}:
+            problems.append(
+                f"Question {number}: the key says option {q.correct_index}, "
+                f"the checker found {sorted(set(answer.correct_options)) or 'no correct option'}. {answer.reason}"
+            )
+    return problems
+
+
+def needs_rewrite(review: QuizReview) -> bool:
+    """The condition on the way back: rejected AND attempts left."""
+    return bool(review.problems) and review.draft.attempt < MAX_QUIZ_ATTEMPTS
 
 
 class QuizRenderer(Executor):
+    """Quiz -> readable text, by code: no tokens, and the same layout every time."""
+
     @handler
-    async def run(self, questions: str, ctx: WorkflowContext[str]) -> None:
+    async def run(self, review: QuizReview, ctx: WorkflowContext[str]) -> None:
         log("quiz_renderer", "rendering")
-        await ctx.send_message(f"<quiz: {questions}>")
+        lines = [f"QUIZ: {review.draft.summary.topic}"]
+        if review.problems:  # out of attempts: publish anyway, but show the doubt
+            lines += ["", "WARNING: the checker did not approve this quiz (options count from 0):"]
+            lines += [f"- {problem}" for problem in review.problems]
+        key = ["", "ANSWERS"]  # apart from the questions, so you can try the quiz first
+        for number, q in enumerate(review.draft.questions, start=1):
+            lines += ["", f"{number}. {q.question}"]
+            lines += [f"   {letter(i)}. {option}" for i, option in enumerate(q.options)]
+            key.append(f"{number}. {letter(q.correct_index)}: {q.explanation}")
+        await ctx.send_message("\n".join(lines + key))
+
+
+def letter(index: int) -> str:
+    # An unapproved quiz can still have a wrong shape, so an index may not exist.
+    return OPTIONS[index] if 0 <= index < len(OPTIONS) else "?"
 
 
 # --- Step 5: fan-in. Receives a LIST, one item per incoming branch. -----------
@@ -317,7 +489,7 @@ class Publisher(Executor):
     async def run(self, results: list[str], ctx: WorkflowContext[Never, str]) -> None:
         log("publisher", f"got {len(results)} results")
         # WorkflowContext[Never, str]: sends nothing on, YIELDS a str as workflow output.
-        await ctx.yield_output("Published:\n  - " + "\n  - ".join(results))
+        await ctx.yield_output("Published:\n\n" + "\n\n".join(results))
 
 
 def build_workflow(request: object = None) -> Workflow:
@@ -334,7 +506,8 @@ def build_workflow(request: object = None) -> Workflow:
     skill_review = SkillReview(id="skill_review")
     summarizer = Summarizer(remote_agent(SUMMARIZER_AGENT, "SUMMARIZER_A2A_URL"), id="summarizer")
     study_page = StudyPage(id="study_page")
-    quiz_writer = QuizWriter(id="quiz_writer")
+    quiz_writer = QuizWriter(remote_agent(QUIZ_WRITER_AGENT, "QUIZ_WRITER_A2A_URL"), id="quiz_writer")
+    quiz_checker = QuizChecker(remote_agent(QUIZ_CHECKER_AGENT, "QUIZ_CHECKER_A2A_URL"), id="quiz_checker")
     quiz_renderer = QuizRenderer(id="quiz_renderer")
     publisher = Publisher(id="publisher")
 
@@ -350,7 +523,14 @@ def build_workflow(request: object = None) -> Workflow:
         .add_edge(objectives, skill_review)                        # sequential
         .add_edge(skill_review, summarizer)                        # only after the human's answer
         .add_fan_out_edges(summarizer, [study_page, quiz_writer])  # same message to both
-        .add_edge(quiz_writer, quiz_renderer)                      # branch B continues
+        .add_edge(quiz_writer, quiz_checker)                       # branch B continues
+        .add_switch_case_edge_group(                               # if/else: exactly one target
+            quiz_checker,
+            [
+                Case(condition=needs_rewrite, target=quiz_writer),  # back: this makes it a loop
+                Default(target=quiz_renderer),                      # approved, or out of attempts
+            ],
+        )
         .add_fan_in_edges([study_page, quiz_renderer], publisher)  # wait for both ends
         .build()  # edge types are checked here, before anything runs
     )

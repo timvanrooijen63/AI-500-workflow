@@ -54,7 +54,7 @@ class Collector(Executor):
   <tr><td><code>add_edge</code></td><td>A → B, always (can have a condition).</td></tr>
   <tr><td><code>add_fan_out_edges</code></td><td>A → all of [B, C], in parallel.</td></tr>
   <tr><td><code>add_fan_in_edges</code></td><td>[B, C] → D, D gets a list when all are done.</td></tr>
-  <tr><td><code>add_switch_case_edge_group</code></td><td>A → exactly one target, chosen by a condition (if/elif/else).</td></tr>
+  <tr><td><code>add_switch_case_edge_group</code></td><td>A → exactly one target, chosen by a condition (if/elif/else). Used in <a href="21-maker-checker-loop.html">page 21</a>.</td></tr>
   <tr><td><code>add_multi_selection_edge_group</code></td><td>A → a subset of targets, chosen at runtime.</td></tr>
   <tr><td><code>add_chain</code></td><td>Shortcut for A → B → C.</td></tr>
 </table></div>

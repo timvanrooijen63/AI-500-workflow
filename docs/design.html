@@ -79,7 +79,8 @@
 <ul>
   <li>MCP: our code as the client (<code>MCPStreamableHTTPTool</code>, visible in traces) or Anthropic as the client (hosted MCP, less code)? Proposal: our code, for visibility.</li>
   <li>What does the caller get back? Proposal: a short text with the two file names/links.</li>
-  <li>Later, not now: a <em>checker</em> agent that verifies quiz answers against the sources (maker-checker), and <em>human approval</em> of the summary before the branches run (<code>ctx.request_info()</code>).</li>
+  <li>Decided: a <em>checker</em> step tests the quiz and can send it back, 3 attempts at most, then publish with a warning (<a href="21-maker-checker-loop.html">page 21</a>). It checks against the summary, not the sources.</li>
+  <li>Later, not now: <em>human approval</em> of the summary before the branches run (<code>ctx.request_info()</code>).</li>
 </ul></div>
 
 <h2>Build order (one step at a time)</h2>
